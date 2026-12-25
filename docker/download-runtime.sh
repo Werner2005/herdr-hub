@@ -6,13 +6,13 @@ set -euo pipefail
 case "${TARGETARCH:-$(uname -m)}" in
   amd64|x86_64)
     herdr_arch=x86_64
-    herdr_sha=18a8dc65f1c2fa485884344356dea1cfd911c6f06cf46fa78e193f4087f4dba7
+    herdr_sha=14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d
     bun_arch=x64-baseline
     bun_sha=1fc2edac843102909e3a1be1d8d9802cc6071cf074e67e88231f4ffe0f8b397b
     ;;
   arm64|aarch64)
     herdr_arch=aarch64
-    herdr_sha=4de7aa3e25678812e92960de64f7c2aaa1bca1f0f80a3c5e559837e231e1f5c0
+    herdr_sha=17d7536f2da50859523680ef279dffcac8e4a235f4e46fe8da6c2ec44141897c
     bun_arch=aarch64
     bun_sha=efa9813da5ed72423bf847f916e8d2c47c0d776add972354026a75e10da9aa21
     ;;
@@ -27,7 +27,7 @@ download() {
 }
 destination=/usr/local/share/herdr/home-bin
 mkdir -p "$destination"
-download "https://github.com/herdrdev/herdr/releases/download/v0.9.3/herdr-linux-$herdr_arch" "$temporary/herdr" "$herdr_sha"
+download "https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-$herdr_arch" "$temporary/herdr" "$herdr_sha"
 install -m 0755 "$temporary/herdr" "$destination/herdr"
 download "https://github.com/oven-sh/bun/releases/download/bun-v1.4.3/bun-linux-$bun_arch.zip" "$temporary/bun.zip" "$bun_sha"
 unzip -q "$temporary/bun.zip" -d "$temporary"

@@ -3,7 +3,7 @@ name: Verify and publish
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'release/**']
     tags: ['v*']
   workflow_dispatch:
 
@@ -171,7 +171,7 @@ jobs:
             tags=(--tag "$base:$GITHUB_SHA")
             if [[ "$REF" == refs/tags/* ]]; then
               tags+=(--tag "$base:$TAG" --tag "$base:latest")
-            else
+            elif [[ "$REF" == refs/heads/main ]]; then
               tags+=(--tag "$base:main")
             fi
             docker buildx imagetools create "${tags[@]}" "$staging-amd64" "$staging-arm64"

@@ -8,9 +8,9 @@ MIT-licensed distributions.
 ## Herdr runtime
 
 - Upstream: https://github.com/herdrdev/herdr
-- Bundled release: **v0.9.3**
+- Bundled release: **v0.9.5**
 - License: **Apache License 2.0**
-- Reviewed source: https://github.com/herdrdev/herdr/blob/v0.9.3/LICENSE
+- Reviewed source: https://github.com/herdrdev/herdr/blob/v0.9.5/LICENSE
 - Local license copy: [licenses/herdr-APACHE-2.0.txt](licenses/herdr-APACHE-2.0.txt)
 
 The workspace downloads and runs the upstream Herdr binary as a separate
@@ -18,7 +18,7 @@ program; Herdr Hub does not change its license to MIT. Apache-2.0 permits this
 distribution alongside MIT-licensed code, subject to its own conditions.
 Redistribute the Apache license, retain applicable attribution/copyright
 notices and mark any modified upstream files. Preserve applicable upstream
-NOTICE attribution if a future release supplies it. The reviewed v0.9.3 source
+NOTICE attribution if a future release supplies it. The reviewed v0.9.5 source
 tree has no top-level NOTICE file. Apache's patent and trademark provisions
 continue to apply.
 

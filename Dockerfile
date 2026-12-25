@@ -23,7 +23,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/home/dev/.local/bin:/home/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin \
     HOST=0.0.0.0 \
     PORT=7317 \
-    OVIS_NO_OPEN=1
+    OVIS_NO_OPEN=1 \
+    OVIS_TELEMETRY=0
 
 # CI changes this daily so security updates do not remain in a stale build cache.
 ARG SECURITY_UPDATE_EPOCH=manual

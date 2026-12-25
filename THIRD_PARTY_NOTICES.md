@@ -24,12 +24,14 @@ continue to apply.
 
 ## Ovis
 
-- Upstream: https://github.com/devswha/ovis
-- Bundled installer/initial plugin revision:
-  **5761411a0c784d104591b6df3ae007de68a494dc**
+- Upstream: https://github.com/ovis-sh/ovis
+- Installer and initial plugin for new workspaces: **v0.5.19** (installer
+  revision **4f89e4a9521010953ed981c41ba93e6733f4ded4**)
+- Installer for legacy plugin migration: **5761411a0c784d104591b6df3ae007de68a494dc**
 - License: **MIT**
 - Reviewed source:
-  https://github.com/devswha/ovis/blob/5761411a0c784d104591b6df3ae007de68a494dc/LICENSE
+  [new installations](https://github.com/ovis-sh/ovis/blob/4f89e4a9521010953ed981c41ba93e6733f4ded4/LICENSE),
+  [legacy migration](https://github.com/ovis-sh/ovis/blob/5761411a0c784d104591b6df3ae007de68a494dc/LICENSE)
 - Local license copy: [licenses/ovis-MIT.txt](licenses/ovis-MIT.txt)
 
 Ovis's MIT terms are compatible with Herdr Hub's MIT license. Retain Ovis's

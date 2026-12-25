@@ -58,9 +58,7 @@ for lock in "$OVIS_STATE_DIR"/updates/*/supervisor.lock; do
 done
 
 herdr-install-node
-if ! command -v herdr >/dev/null 2>&1 || ! command -v bun >/dev/null 2>&1 || \
-    ! herdr plugin list | grep -F 'devswha.ovis ' >/dev/null || \
-    herdr plugin list | grep -F 'devswha.herdr-web-ui ' >/dev/null; then
+if herdr plugin list | grep -F 'devswha.herdr-web-ui ' >/dev/null; then
   # Existing user toolchains are preserved, but must be new enough to avoid the
   # official installer's mutable nested installers/automatic Bun upgrade.
   herdr_version="$(herdr --version | awk '{print $2}')"
@@ -69,8 +67,8 @@ if ! command -v herdr >/dev/null 2>&1 || ! command -v bun >/dev/null 2>&1 || \
      "$(printf '%s\n' 1.4.0 "$bun_version" | sort -V | head -n1)" == 1.4.0 ]] || {
     echo "Update the persistent-home Herdr (>=0.9.0) and Bun (>=1.4.0) tools before installing Ovis." >&2; exit 1;
   }
-  OVIS_REF="$(cat /usr/local/share/herdr/ovis-ref)" SHELL=/bin/false \
-    sh /usr/local/share/herdr/ovis-install.sh
+  OVIS_REF="$(cat /usr/local/share/herdr/ovis-legacy-ref)" SHELL=/bin/false \
+    sh /usr/local/share/herdr/ovis-legacy-install.sh
 fi
 
 # Plugin credential configuration
@@ -108,6 +106,19 @@ for _ in $(seq 1 120); do
   sleep 1
 done
 herdr status server >/dev/null
+
+if ! herdr plugin list | grep -F 'devswha.ovis ' >/dev/null; then
+  # Install only when the home has no Ovis plugin. The installer uses the
+  # Herdr instance managed above and starts Ovis with its credentials in place.
+  herdr_version="$(herdr --version | awk '{print $2}')"
+  bun_version="$(bun --version)"
+  [[ "$(printf '%s\n' 0.9.3 "$herdr_version" | sort -V | head -n1)" == 0.9.3 && \
+     "$(printf '%s\n' 1.5.0 "$bun_version" | sort -V | head -n1)" == 1.5.0 ]] || {
+    echo "Update the persistent-home Herdr (>=0.9.3) and Bun (>=1.5.0) tools before installing Ovis." >&2; exit 1;
+  }
+  OVIS_REF="$(cat /usr/local/share/herdr/ovis-ref)" OVIS_RUNTIME=herdr SHELL=/bin/false \
+    sh /usr/local/share/herdr/ovis-install.sh --no-service </dev/null
+fi
 
 herdr plugin action invoke devswha.ovis.start
 

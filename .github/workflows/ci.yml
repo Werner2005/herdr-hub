@@ -189,6 +189,10 @@ jobs:
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" "dist/herdr-hub-$version.tgz" --clobber
           else
+            notes=()
+            if [[ -f ".github/release-notes/$TAG.md" ]]; then
+              notes=(--notes-file ".github/release-notes/$TAG.md")
+            fi
             gh release create "$TAG" "dist/herdr-hub-$version.tgz" \
-              --verify-tag --title "Herdr Hub $TAG" --generate-notes
+              --verify-tag --title "Herdr Hub $TAG" --generate-notes "${notes[@]}"
           fi

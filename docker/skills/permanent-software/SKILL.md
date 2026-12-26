@@ -69,6 +69,8 @@ For third-party APT packages, keep repository/key sources in the persistent
 home and restore their `/etc/apt` configuration **before** the package restore
 call in `~/startup.sh`. Follow the vendor's repository instructions; ensure the
 repository supports the workspace's Ubuntu release and CPU architecture.
+Even `00-` hooks run after `~/startup.sh`, so repository setup required by the
+package restore belongs above the restore call in that file.
 
 Prefer user-local installation when supported, for example binaries under
 `~/.local/bin` or toolchains under `~/.local`. In this workspace, npm's global
@@ -79,7 +81,8 @@ npm install -g <package>
 ```
 
 without sudo. For software that must install outside the home, keep its installer
-or source in the home and add an idempotent installation step to `~/startup.sh`.
+or source in the home and use a separate hook such as
+`~/startup.sh.d/20-install-my-tool.sh` for the idempotent installation step.
 Check whether the required version is already installed before downloading or
 reinstalling it. Package tracking covers APT packages, not arbitrary installers.
 
@@ -87,8 +90,8 @@ reinstalling it. Package tracking covers APT packages, not arbitrary installers.
 
 APT restores packages, **not your modified system configuration files**.
 Editing `/etc/my-tool.conf` directly only changes the current container. Keep
-the authoritative configuration in the persistent home and restore it after
-the package restore call in `~/startup.sh`:
+the authoritative configuration in the persistent home and restore it in a hook
+that runs after the package restore:
 
 ```sh
 # Run once while setting up the tool; use the real file paths for your tool.
@@ -97,9 +100,13 @@ sudo cp /etc/my-tool.conf "$HOME/.config/my-tool/system.conf"
 sudo chown "$(id -u):$(id -g)" "$HOME/.config/my-tool/system.conf"
 ```
 
-Edit the home copy, then add the following to the existing startup script:
+Edit the home copy, then save this as
+`~/startup.sh.d/50-restore-my-tool-config.sh`:
 
-```sh
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
 sudo install -m 0644 "$HOME/.config/my-tool/system.conf" /etc/my-tool.conf
 ```
 
@@ -113,11 +120,14 @@ resolve APT packages, restore it before the package restore call instead.
 1. Choose APT or a user-local installation appropriate to the software.
 2. Install it and run a useful version or functionality check.
 3. For APT, inspect `~/.local/state/herdr/apt/packages.txt` to confirm tracking.
-4. Put durable configuration in the home; add any required restore steps to
-   `~/startup.sh` without overwriting existing user commands.
-5. Keep startup steps noninteractive and safe to repeat. Check shell syntax
-   with `bash -n "$HOME/startup.sh"`. Execute specific new commands to apply
-   configuration now; do not rerun unrelated startup commands blindly.
+4. Put durable configuration in the home. Use a separate numbered `.sh` file
+   under `~/startup.sh.d/` for new steps that run after APT restore. Choose a lower
+   prefix for dependencies and a higher one for the steps that need them.
+   Keep pre-restore steps above the restore call in `~/startup.sh`.
+5. Keep startup steps noninteractive and safe to repeat. Check each changed
+   script with `bash -n path/to/script.sh`. The hooks run through Bash without
+   executable permissions, and a nonzero exit stops workspace startup. Apply
+   only the new commands if needed now; do not rerun unrelated startup commands.
 6. Tell the user where the software/configuration is stored and what will run
    on the next container start. Never claim `/etc` edits are automatically saved.
 

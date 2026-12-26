@@ -8,6 +8,7 @@ import { WorkspacePorts } from "./workspace-ports.jsx";
 import { ConfigurationsPanel, WorkspaceConfigurations, CreateWorkspaceConfigurations } from "./configurations.jsx";
 import { APITokensPanel } from "./api-tokens.jsx";
 import { EgressEditor, WorkspaceEgress } from "./egress.jsx";
+import { Modal } from "./modal.jsx";
 
 function App() {
  const [user,setUser]=useState(null), [items,setItems]=useState([]), [users,setUsers]=useState([]);
@@ -132,14 +133,17 @@ function App() {
         <div className="hub-actions">
          <button className="secondary-button" disabled={busy||!["undeployed","unavailable","error","pending"].includes(item.status)} onClick={()=>action(()=>api(`workspaces/${item.name}/deploy`,"POST"))}>Deploy</button>
          <button className="secondary-button" disabled={busy||item.status==="deleting"||item.status==="undeployed"} onClick={()=>{if(confirm(`Undeploy ${item.name}? Active sessions will disconnect. Your files and settings will be retained.`))action(async()=>{await api(`workspaces/${item.name}/undeploy`,"POST");setWebToken(null);});}}>{item.status==="undeploying"?"Retry undeploy":"Undeploy"}</button>
-          <button className="secondary-button" disabled={busy} onClick={()=>action(async()=>{const data=await api(`workspaces/${item.name}/token`);setWebToken({name:item.name,value:atob(data.token_base64)});})}>Web login token</button>
+           <button className="secondary-button" aria-haspopup="dialog" disabled={busy} onClick={()=>action(async()=>{const data=await api(`workspaces/${item.name}/token`);setWebToken({name:item.name,value:atob(data.token_base64)});})}>Web login token</button>
           {admin&&<button className="secondary-button" disabled={busy||item.status==="deleting"} onClick={()=>{if(confirm(`Rotate the web token for ${item.name}? This stops the workspace and disconnects all sessions. Deploy it again after rotation.`))action(async()=>{setWebToken(null);await api(`workspaces/${item.name}/token`,"POST");});}}>Rotate web token</button>}
          {admin&&<button className="secondary-button" disabled={busy||["deleting","undeployed","undeploying"].includes(item.status)} onClick={()=>action(()=>api(`workspaces/${item.name}/retry`,"POST"))}>Retry provisioning</button>}
         <button className="secondary-button" disabled={busy} onClick={()=>{if(confirm(`Delete runtime ${item.name}? Its home volume will be retained.`))action(async()=>{await api(`workspaces/${item.name}`,"DELETE");setWebToken(null);});}}>Delete runtime</button>
        </div>
        </ExpandableEntry>)}
      </section>}
-    {view==="workspaces"&&webToken&&<section className="hub-card" aria-label="Workspace web login token"><h2>{webToken.name}: web login token</h2><p>Enter this token in the Herdr web UI sign-in screen.</p><input readOnly value={webToken.value} aria-label="Web login token"/><button className="secondary-button" onClick={()=>setWebToken(null)}>Hide</button></section>}
+     {view==="workspaces"&&webToken&&<Modal title={`${webToken.name}: web login token`} onClose={()=>setWebToken(null)}>
+      <p>Enter this token in the Herdr web UI sign-in screen.</p>
+      <label>Web login token<input readOnly value={webToken.value} autoComplete="off" data-autofocus/></label>
+     </Modal>}
    </>}
   </main>
  </div>;

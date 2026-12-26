@@ -9,9 +9,9 @@ description: Install software permanently in a Herdr workspace and persist its c
 
 The workspace runs as `dev`, with passwordless `sudo`. Its persistent home is
 `/home/dev`. Files there survive container recreation with the same home
-volume/PVC, including `~/.config`, dotfiles, `~/.local`, `~/workspace`, and
-`~/startup.sh`. Other separately mounted workspace volumes follow their own
-mount configuration.
+volume/PVC, including `~/.config`, dotfiles, `~/.local`, `~/workspace`,
+`~/startup.sh`, and `~/startup.sh.d/`. Other separately mounted workspace volumes
+follow their own mount configuration.
 
 System directories such as `/usr`, `/opt`, `/var`, and `/etc` belong to the
 container filesystem. Changes there do not survive container recreation unless
@@ -37,7 +37,9 @@ sudo apt-get remove -y jq
 ```
 
 At startup, the entrypoint initializes missing home files, runs `~/startup.sh`
-as `dev`, then performs system updates before starting services. The seeded
+as `dev`, then runs `~/startup.sh.d/*.sh` in filename order before performing
+system updates and starting services. Use numbered scripts such as
+`50-restore-config.sh` for steps that need the restored packages. The seeded
 startup script contains:
 
 ```sh

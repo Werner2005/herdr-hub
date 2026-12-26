@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS cli-build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS cli-build
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
@@ -9,7 +9,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags=
 
 # Bun/JSC cannot reliably run under QEMU. Keep tests mandatory and native even
 # when the workspace image is cross-built on the ARM CI runner.
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.3@sha256:ec06c3b6cea04192ae6770c434f668ca41d343ad19fa6472216c7b48be39c598 AS ovis-test
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS ovis-test
 WORKDIR /ovis-test
 COPY docker/ovis-preload.ts docker/ovis-preload.test.ts ./
 RUN bun test ovis-preload.test.ts
@@ -23,7 +23,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/home/dev/.local/bin:/home/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin \
     HOST=0.0.0.0 \
     PORT=7317 \
-    OVIS_NO_OPEN=1
+    OVIS_NO_OPEN=1 \
+    OVIS_TELEMETRY=0 \
+    DO_NOT_TRACK=1
 
 # CI changes this daily so security updates do not remain in a stale build cache.
 ARG SECURITY_UPDATE_EPOCH=manual

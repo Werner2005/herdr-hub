@@ -8,9 +8,9 @@ MIT-licensed distributions.
 ## Herdr runtime
 
 - Upstream: https://github.com/herdrdev/herdr
-- Bundled release: **v0.9.3**
+- Bundled release: **v0.9.5**
 - License: **Apache License 2.0**
-- Reviewed source: https://github.com/herdrdev/herdr/blob/v0.9.3/LICENSE
+- Reviewed source: https://github.com/herdrdev/herdr/blob/v0.9.5/LICENSE
 - Local license copy: [licenses/herdr-APACHE-2.0.txt](licenses/herdr-APACHE-2.0.txt)
 
 The workspace downloads and runs the upstream Herdr binary as a separate
@@ -18,18 +18,20 @@ program; Herdr Hub does not change its license to MIT. Apache-2.0 permits this
 distribution alongside MIT-licensed code, subject to its own conditions.
 Redistribute the Apache license, retain applicable attribution/copyright
 notices and mark any modified upstream files. Preserve applicable upstream
-NOTICE attribution if a future release supplies it. The reviewed v0.9.3 source
+NOTICE attribution if a future release supplies it. The reviewed v0.9.5 source
 tree has no top-level NOTICE file. Apache's patent and trademark provisions
 continue to apply.
 
 ## Ovis
 
-- Upstream: https://github.com/devswha/ovis
-- Bundled installer/initial plugin revision:
-  **5761411a0c784d104591b6df3ae007de68a494dc**
+- Upstream: https://github.com/ovis-sh/ovis
+- Installer and initial plugin for new workspaces: **v0.5.19** (installer
+  revision **4f89e4a9521010953ed981c41ba93e6733f4ded4**)
+- Installer for legacy plugin migration: **5761411a0c784d104591b6df3ae007de68a494dc**
 - License: **MIT**
 - Reviewed source:
-  https://github.com/devswha/ovis/blob/5761411a0c784d104591b6df3ae007de68a494dc/LICENSE
+  [new installations](https://github.com/ovis-sh/ovis/blob/4f89e4a9521010953ed981c41ba93e6733f4ded4/LICENSE),
+  [legacy migration](https://github.com/ovis-sh/ovis/blob/5761411a0c784d104591b6df3ae007de68a494dc/LICENSE)
 - Local license copy: [licenses/ovis-MIT.txt](licenses/ovis-MIT.txt)
 
 Ovis's MIT terms are compatible with Herdr Hub's MIT license. Retain Ovis's

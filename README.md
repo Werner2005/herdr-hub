@@ -17,12 +17,12 @@ for configuration, security boundaries and remaining interactive-session work.
 
 | Artifact | Location |
 | --- | --- |
-| Workspace image | `ghcr.io/werner2005/herdr-hub/workspace:v0.3` |
-| Hub image | `ghcr.io/werner2005/herdr-hub/hub:v0.3` |
+| Workspace image | `ghcr.io/werner2005/herdr-hub/workspace:v0.3.3` |
+| Hub image | `ghcr.io/werner2005/herdr-hub/hub:v0.3.3` |
 | Helm chart | `oci://ghcr.io/werner2005/herdr-hub/charts/herdr-hub` |
 
-Images support Linux **amd64 and arm64**. The current release is **v0.3**;
-its Helm chart version is **0.3.0**. Published artifacts are public and require
+Images support Linux **amd64 and arm64**. The current release is **v0.3.3**;
+its Helm chart version is **0.3.3**. Published artifacts are public and require
 no registry credentials. SHA tags identify tested builds; `main` tracks the
 development branch and `latest` tracks the most recently published stable release.
 Prefer an explicit release or digest in production.
@@ -37,7 +37,7 @@ docker run -d --name herdr-workspace \
   -p 127.0.0.1:7317:7317 -p 127.0.0.1:2222:2222 \
   -e OVIS_TOKEN \
   -v herdr-home:/home/dev \
-  ghcr.io/werner2005/herdr-hub/workspace:v0.3
+  ghcr.io/werner2005/herdr-hub/workspace:v0.3.3
 ```
 
 Retain your token securely and use it to sign in at <http://localhost:7317>.
@@ -49,6 +49,12 @@ SSH requires an authorized-keys file mounted at
 The persistent home contains `/home/dev/workspace`, installed tools and Ovis
 state. Startup installs the pinned Ovis plugin when missing, synchronizes its
 token, restores saved APT packages through `~/startup.sh`, and applies OS updates.
+After `~/startup.sh` and before OS updates, startup runs the `*.sh` files in
+`~/startup.sh.d/` in filename order. Use two-digit prefixes such as
+`00-setup.sh`, `50-configure.sh`, and `99-finish.sh` to control the order.
+Scripts run as `dev` through Bash, so they don't need executable permissions.
+A script that exits with a nonzero status stops workspace startup.
+
 Startup requires outbound access to package repositories. Existing homes and
 user-managed tools are preserved; deleting a container does not delete its volume.
 
@@ -89,7 +95,7 @@ kubectl create secret generic herdr-hub-auth -n herdr \
 
 helm upgrade --install herdr-hub \
   oci://ghcr.io/werner2005/herdr-hub/charts/herdr-hub \
-  --version 0.3.0 --namespace herdr \
+  --version 0.3.3 --namespace herdr \
   -f values.yaml --wait --timeout 10m
 
 kubectl wait -n herdr certificate/hub-gateway-tls \
@@ -167,12 +173,13 @@ tags are not approved releases. Images include SBOM and provenance attestations.
 To release:
 
 1. Update chart `version` and `appVersion`, and both default image tags.
-2. Commit, push, and wait for verification.
+2. Commit, push a `release/*` branch, and wait for verification. The tag
+   workflow prepends `.github/release-notes/<tag>.md` when that file exists.
 3. Push a version tag, for example:
 
    ```sh
-   git tag -a v0.3 -m "Herdr Hub v0.3"
-   git push origin v0.3
+   git tag -a v0.3.3 -m "Herdr Hub v0.3.3"
+   git push origin v0.3.3
    ```
 
 Tags use `vMAJOR.MINOR` or `vMAJOR.MINOR.PATCH`; Helm always uses three components.

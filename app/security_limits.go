@@ -19,32 +19,38 @@ func defaultSecurityLimits() securityLimits {
 
 func (v securityLimits) validate() error {
 	if _, err := resourceQuantity(v.CPU, true); err != nil {
-		return fmt.Errorf("maximum CPU: %w", err)
+		return fieldError{"cpu", fmt.Sprintf("Maximum CPU: %s", err)}
 	}
 	if _, err := resourceQuantity(v.Memory, false); err != nil {
-		return fmt.Errorf("maximum memory: %w", err)
+		return fieldError{"memory", fmt.Sprintf("Maximum memory: %s", err)}
 	}
-	if v.VolumeGi < 1 || v.UserStorageGi < v.VolumeGi || v.UserStorageGi > 1048576 || v.UserVolumes < 1 || v.UserVolumes > 1000 {
-		return fmt.Errorf("use positive storage budgets (total >= volume, total <= 1048576 Gi) and 1–1000 volumes per user")
+	if v.VolumeGi < 1 || v.VolumeGi > 1048576 {
+		return fieldError{"volume_gi", "Enter a shared-volume maximum from 1 to 1048576 Gi."}
+	}
+	if v.UserStorageGi < v.VolumeGi || v.UserStorageGi > 1048576 {
+		return fieldError{"user_storage_gi", "Total storage must be at least the maximum shared-volume size and at most 1048576 Gi."}
+	}
+	if v.UserVolumes < 1 || v.UserVolumes > 1000 {
+		return fieldError{"user_volumes", "Enter a maximum from 1 to 1000 volumes per owner."}
 	}
 	return nil
 }
 
 func (v securityLimits) checkResources(r workspaceResources) error {
 	for _, p := range []struct {
-		value, maximum, name string
-		cpu                  bool
-	}{{r.CPULimit, v.CPU, "CPU", true}, {r.MemoryLimit, v.Memory, "memory", false}} {
+		value, maximum, name, field string
+		cpu                         bool
+	}{{r.CPULimit, v.CPU, "CPU", "cpu_limit", true}, {r.MemoryLimit, v.Memory, "memory", "memory_limit", false}} {
 		quantity, err := resourceQuantity(p.value, p.cpu)
 		if err != nil {
-			return fmt.Errorf("a finite %s limit is required", p.name)
+			return fieldError{p.field, fmt.Sprintf("A finite %s limit is required.", p.name)}
 		}
 		maximum, err := resourceQuantity(p.maximum, p.cpu)
 		if err != nil {
 			return err
 		}
 		if quantity.Cmp(maximum) > 0 {
-			return fmt.Errorf("%s limit exceeds administrator maximum %s", p.name, p.maximum)
+			return fieldError{p.field, fmt.Sprintf("%s limit exceeds the administrator maximum of %s.", p.name, p.maximum)}
 		}
 	}
 	return nil
@@ -68,7 +74,7 @@ func (a *application) checkStorageBudget(ctx context.Context, owner, name, size 
 		return err
 	}
 	if requested > limits.VolumeGi {
-		return fmt.Errorf("volume exceeds administrator maximum of %d Gi", limits.VolumeGi)
+		return fieldError{"storage_size", fmt.Sprintf("Volume size exceeds the administrator maximum of %d Gi.", limits.VolumeGi)}
 	}
 	rows, err := a.db.Query(ctx, `SELECT storage_size FROM shared_volumes WHERE owner=$1 AND name<>$2 UNION ALL SELECT storage_size FROM workspaces WHERE owner=$1`, owner, name)
 	if err != nil {
@@ -94,7 +100,7 @@ func (a *application) checkStorageBudget(ctx context.Context, owner, name, size 
 		return err
 	}
 	if total > int64(limits.UserStorageGi) {
-		return fmt.Errorf("owner storage budget of %d Gi exceeded", limits.UserStorageGi)
+		return fieldError{"storage_size", fmt.Sprintf("This size exceeds the owner's total storage budget of %d Gi.", limits.UserStorageGi)}
 	}
 	var count int
 	if err = a.db.QueryRow(ctx, `SELECT count(*) FROM shared_volumes WHERE owner=$1 AND name<>$2`, owner, name).Scan(&count); err != nil {

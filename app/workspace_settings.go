@@ -25,13 +25,21 @@ func (a *application) assignOwner(w http.ResponseWriter, r *http.Request, name s
 	var input struct {
 		Owner string `json:"owner"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&input) != nil || input.Owner == "" {
-		writeError(w, 400, "provide an owner")
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&input) != nil {
+		writeError(w, 400, "Invalid workspace owner request.")
+		return
+	}
+	if input.Owner == "" {
+		writeFieldError(w, 400, "owner", "Choose a workspace owner.")
 		return
 	}
 	var exists bool
-	if err := a.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM hub_users WHERE username=$1)`, input.Owner).Scan(&exists); err != nil || !exists {
-		writeError(w, 400, "owner must be an existing user")
+	if err := a.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM hub_users WHERE username=$1)`, input.Owner).Scan(&exists); err != nil {
+		writeError(w, 500, "Could not check the workspace owner.")
+		return
+	}
+	if !exists {
+		writeFieldError(w, 400, "owner", "Choose an existing user as the workspace owner.")
 		return
 	}
 	item, err := a.load(r.Context(), name)
@@ -316,7 +324,7 @@ func (a *application) resize(w http.ResponseWriter, r *http.Request, name string
 	}
 	requested, err := storageGi(input.Size)
 	if err != nil {
-		writeError(w, 400, err.Error())
+		writeFieldError(w, 400, "storage_size", err.Error())
 		return
 	}
 	item, err := a.load(r.Context(), name)
@@ -349,7 +357,7 @@ func (a *application) resize(w http.ResponseWriter, r *http.Request, name string
 		return
 	}
 	if requested < old {
-		writeError(w, 400, "home volumes cannot shrink")
+		writeFieldError(w, 400, "storage_size", "Enter a size at least as large as the current home disk. Home disks cannot shrink.")
 		return
 	}
 	if requested > old {

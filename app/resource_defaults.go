@@ -64,25 +64,25 @@ func resourceQuantity(value string, cpu bool) (*big.Rat, error) {
 
 func (v workspaceResources) validate() error {
 	for _, pair := range []struct {
-		name, request, limit string
-		cpu                  bool
+		name, field, request, limit string
+		cpu                         bool
 	}{
-		{"CPU", v.CPURequest, v.CPULimit, true},
-		{"memory", v.MemoryRequest, v.MemoryLimit, false},
+		{"CPU", "cpu", v.CPURequest, v.CPULimit, true},
+		{"memory", "memory", v.MemoryRequest, v.MemoryLimit, false},
 	} {
 		request, err := resourceQuantity(pair.request, pair.cpu)
 		if err != nil {
-			return fmt.Errorf("%s request: %w", pair.name, err)
+			return fieldError{pair.field + "_request", fmt.Sprintf("%s request: %s", pair.name, err)}
 		}
 		if pair.cpu && pair.limit == "" {
 			continue
 		} // Optional CPU cap, matching legacy workspaces.
 		limit, err := resourceQuantity(pair.limit, pair.cpu)
 		if err != nil {
-			return fmt.Errorf("%s limit: %w", pair.name, err)
+			return fieldError{pair.field + "_limit", fmt.Sprintf("%s limit: %s", pair.name, err)}
 		}
 		if request.Cmp(limit) > 0 {
-			return fmt.Errorf("%s request must not exceed its limit", pair.name)
+			return fieldError{pair.field + "_request", fmt.Sprintf("%s request must not exceed its limit.", pair.name)}
 		}
 	}
 	return nil
@@ -118,7 +118,7 @@ func (a *application) config(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := input.Resources.validate(); err != nil {
-			writeError(w, 400, err.Error())
+			writeValidationError(w, 400, err)
 			return
 		}
 		limits, err := a.securityLimits(r.Context())
@@ -130,11 +130,11 @@ func (a *application) config(w http.ResponseWriter, r *http.Request) {
 			limits = *input.Limits
 		}
 		if err = limits.validate(); err != nil {
-			writeError(w, 400, err.Error())
+			writeValidationError(w, 400, err)
 			return
 		}
 		if err = limits.checkResources(input.Resources); err != nil {
-			writeError(w, 400, "defaults: "+err.Error())
+			writeValidationError(w, 400, fmt.Errorf("defaults: %w", err))
 			return
 		}
 		if _, err := a.db.Exec(r.Context(), `UPDATE hub_resource_defaults SET resources=$1,security_limits=$2 WHERE id=1`, input.Resources, limits); err != nil {

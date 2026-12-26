@@ -61,13 +61,17 @@ func validateEgressRules(rules []egressRule) error {
 	names := map[string]bool{}
 	for i := range rules {
 		r := &rules[i]
+		field := "rules." + r.Name
 		r.Protocol = strings.ToUpper(r.Protocol)
 		if !validName(r.Name) || names[r.Name] {
-			return fmt.Errorf("rule names must be valid and unique")
+			return fieldError{field + ".name", "Use a unique lowercase DNS-label rule name, at most 40 characters."}
 		}
 		names[r.Name] = true
-		if (r.Protocol != "TCP" && r.Protocol != "UDP") || r.Port < 1 || r.Port > 65535 {
-			return fmt.Errorf("each rule requires TCP or UDP and a port from 1 to 65535")
+		if r.Protocol != "TCP" && r.Protocol != "UDP" {
+			return fieldError{field + ".protocol", "Choose TCP or UDP."}
+		}
+		if r.Port < 1 || r.Port > 65535 {
+			return fieldError{field + ".port", "Enter a destination port from 1 to 65535."}
 		}
 		if r.CIDR != "" {
 			if r.Namespace != "" || len(r.PodSelector) != 0 {
@@ -77,21 +81,24 @@ func validateEgressRules(rules []egressRule) error {
 			if err != nil {
 				addr, e := netip.ParseAddr(r.CIDR)
 				if e != nil || addr.Zone() != "" {
-					return fmt.Errorf("invalid destination IP/CIDR; hostnames are not supported")
+					return fieldError{field + ".cidr", "Enter a numeric IP address or CIDR, for example 192.0.2.10/32. Hostnames are not supported."}
 				}
 				prefix = netip.PrefixFrom(addr, addr.BitLen())
 			}
 			if prefix.Addr().Is4In6() {
-				return fmt.Errorf("use an IPv4 address instead of IPv4-mapped IPv6")
+				return fieldError{field + ".cidr", "Use an IPv4 address instead of IPv4-mapped IPv6."}
 			}
 			r.CIDR = prefix.Masked().String()
 		} else {
-			if len(r.Namespace) > 63 || !dnsLabel.MatchString(r.Namespace) || len(r.PodSelector) == 0 || len(r.PodSelector) > 8 {
-				return fmt.Errorf("pod destinations require a namespace and 1–8 pod labels")
+			if len(r.Namespace) > 63 || !dnsLabel.MatchString(r.Namespace) {
+				return fieldError{field + ".namespace", "Enter a lowercase Kubernetes namespace, up to 63 characters."}
+			}
+			if len(r.PodSelector) == 0 || len(r.PodSelector) > 8 {
+				return fieldError{field + ".pod_selector", "Enter 1–8 pod labels, one key=value pair per line."}
 			}
 			for key, value := range r.PodSelector {
 				if !validEgressLabelKey(key) || len(value) > 63 || (value != "" && !labelName.MatchString(value)) {
-					return fmt.Errorf("invalid Kubernetes pod label")
+					return fieldError{field + ".pod_selector", fmt.Sprintf("Invalid Kubernetes pod label %q. Check its key, value and length.", key)}
 				}
 			}
 		}
@@ -166,7 +173,7 @@ func (a *application) egressAPI(w http.ResponseWriter, r *http.Request, scope st
 		return
 	}
 	if err := validateEgressRules(input.Rules); err != nil {
-		writeError(w, 400, err.Error())
+		writeValidationError(w, 400, err)
 		return
 	}
 	query, args := `INSERT INTO hub_egress_defaults(id,rules,status,error) VALUES(1,$1,'pending','') ON CONFLICT(id) DO UPDATE SET rules=$1,status='pending',error=''`, []any{input.Rules}

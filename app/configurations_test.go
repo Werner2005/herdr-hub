@@ -89,8 +89,45 @@ func TestConfigurationOwnerResolution(t *testing.T) {
 	}
 }
 
+func TestConfigurationMappingErrorsIdentifyTheInput(t *testing.T) {
+	badID := int64(-1)
+	largeID := int64(2147483648)
+	tests := []struct {
+		name string
+		file configurationFile
+		want string
+	}{
+		{"missing key", configurationFile{Key: "missing", Path: "/mnt/config/ca.pem"}, "configurations.tools.files.1.key"},
+		{"invalid path", configurationFile{Key: "token", Path: "/etc/ca.pem"}, "configurations.tools.files.1.path"},
+		{"overlapping path", configurationFile{Key: "token", Path: "/home/dev/.config/tool/token/child"}, "configurations.tools.files.1.path"},
+		{"negative owner", configurationFile{Key: "token", Path: "/mnt/config/ca.pem", UID: &badID}, "configurations.tools.files.1.uid"},
+		{"group out of range", configurationFile{Key: "token", Path: "/mnt/config/ca.pem", GID: &largeID}, "configurations.tools.files.1.gid"},
+		{"special mode bits", configurationFile{Key: "token", Path: "/mnt/config/ca.pem", Mode: "4755"}, "configurations.tools.files.1.mode"},
+		{"non-octal mode", configurationFile{Key: "token", Path: "/mnt/config/ca.pem", Mode: "0688"}, "configurations.tools.files.1.mode"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			items := testConfigurationItems()
+			items[0].Mapping.Files = append(items[0].Mapping.Files, tt.file)
+			err := validateConfigurationMappings(items)
+			if err == nil {
+				t.Fatal("invalid mapping accepted")
+			}
+			response := httptest.NewRecorder()
+			writeValidationError(response, http.StatusBadRequest, err)
+			var body map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if body["field"] != tt.want || body["error"] == "" {
+				t.Fatalf("got %v; want a message for %s", body, tt.want)
+			}
+		})
+	}
+}
+
 func TestConfigurationRuntimeMappings(t *testing.T) {
-	for _, scenario := range []string{"update", "conflict", "exhausted", "missing", "deleting", "unmanaged", "wrong-strategy", "env-collision", "no-container"} {
+	for _, scenario := range []string{"update", "permissions", "conflict", "exhausted", "missing", "deleting", "unmanaged", "wrong-strategy", "env-collision", "no-container"} {
 		t.Run(scenario, func(t *testing.T) {
 			k := &kubernetes{namespace: "test", image: "herdr:test", storageSize: "1Gi"}
 			encoded, _ := json.Marshal(k.resources(workspace{Name: "demo", Volumes: []string{"shared"}}, "original-token")[2])
@@ -138,6 +175,15 @@ func TestConfigurationRuntimeMappings(t *testing.T) {
 					if updated["metadata"].(object)["resourceVersion"] != meta["resourceVersion"] {
 						t.Error("resourceVersion lost")
 					}
+					if scenario == "permissions" && puts == 1 {
+						pod := updated["spec"].(object)["template"].(object)["spec"].(object)
+						init := objects(pod["initContainers"])
+						if len(init) != 2 {
+							t.Error("configuration init missing")
+						} else {
+							init[1]["resources"] = object{"requests": object{"memory": "8Mi"}}
+						}
+					}
 					stored = updated
 					writeJSON(w, 200, stored)
 				default:
@@ -150,12 +196,26 @@ func TestConfigurationRuntimeMappings(t *testing.T) {
 			_ = os.WriteFile(file, []byte("test-token"), 0600)
 			k.client, k.base, k.tokenFile = server.Client(), server.URL, file
 			items := testConfigurationItems()
+			if scenario == "permissions" {
+				uid, gid := int64(1001), int64(0)
+				file := &items[0].Mapping.Files[0]
+				file.UID, file.GID, file.Mode = &uid, &gid, "0600"
+				items[0].Mapping.Files = append(items[0].Mapping.Files, configurationFile{Key: "token", Path: "/mnt/secrets/tool-extra"})
+				maps := configuration{Name: "settings", Kind: "configmap", Keys: []string{"ca.pem"}, Ready: true}
+				mapping := configurationMapping{Configuration: maps.Name, Files: []configurationFile{
+					{Key: "ca.pem", Path: "/mnt/config/ca.pem", UID: &uid},
+				}}
+				items = append(items, resolvedConfiguration{maps, mapping})
+				if err := validateConfigurationMappings(items); err != nil {
+					t.Fatal(err)
+				}
+			}
 			err := k.updateConfigurationMappings(context.Background(), "demo", items)
 			wantError := slices.Contains([]string{"exhausted", "unmanaged", "wrong-strategy", "env-collision", "no-container"}, scenario)
 			if (err != nil) != wantError {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if scenario != "update" && scenario != "conflict" {
+			if scenario != "update" && scenario != "permissions" && scenario != "conflict" {
 				if scenario != "exhausted" && puts != 0 {
 					t.Fatal("unsafe update")
 				}
@@ -172,6 +232,41 @@ func TestConfigurationRuntimeMappings(t *testing.T) {
 			for _, v := range objects(updatedPod["volumes"]) {
 				if v["name"] == "config-file-0" && v["secret"].(object)["defaultMode"] != float64(288) {
 					t.Fatal("secret file permissions not 0440")
+				}
+			}
+			if scenario == "permissions" {
+				init := objects(updatedPod["initContainers"])
+				if len(init) != 2 || init[1]["name"] != "herdr-configuration-files" {
+					t.Fatalf("configuration init missing: %v", init)
+				}
+				wantArgs := []any{
+					"/input-config-file-0/value", "/output/config-file-0", "1001:0", "0600",
+					"/input-config-file-2/value", "/output/config-file-2", "1001:1001", "0444",
+				}
+				if !reflect.DeepEqual(init[1]["args"], wantArgs) {
+					t.Fatalf("unexpected file preparation: %v", init[1]["args"])
+				}
+				var foundStagedVolume bool
+				for _, volume := range objects(updatedPod["volumes"]) {
+					if volume["name"] == "config-file-staged" {
+						foundStagedVolume = reflect.DeepEqual(volume["emptyDir"], object{"medium": "Memory"})
+					}
+				}
+				if !foundStagedVolume {
+					t.Fatal("configured files must use a memory-backed volume")
+				}
+				main := objects(updatedPod["containers"])[0]
+				for _, mount := range objects(main["volumeMounts"]) {
+					switch mount["mountPath"] {
+					case items[0].Mapping.Files[0].Path, items[1].Mapping.Files[0].Path:
+						if mount["name"] != "config-file-staged" || mount["readOnly"] != true {
+							t.Fatalf("expected a read-only staged mount, got %v", mount)
+						}
+					case "/mnt/secrets/tool-extra":
+						if mount["name"] != "config-file-1" || mount["readOnly"] != true {
+							t.Fatalf("legacy mount was changed: %v", mount)
+						}
+					}
 				}
 			}
 			if err = k.updateConfigurationMappings(context.Background(), "demo", nil); err != nil {

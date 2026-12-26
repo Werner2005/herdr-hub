@@ -228,15 +228,15 @@ func (a *application) createVolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validName(v.Name) {
-		writeError(w, 400, "use a lowercase DNS-label name, at most 40 characters")
+		writeFieldError(w, 400, "name", "Use a lowercase DNS-label name, at most 40 characters.")
 		return
 	}
 	if _, err := storageGi(v.Size); err != nil {
-		writeError(w, 400, err.Error())
+		writeFieldError(w, 400, "storage_size", err.Error())
 		return
 	}
 	if v.Class != "" && (len(v.Class) > 253 || !storageClassPattern.MatchString(v.Class)) {
-		writeError(w, 400, "invalid StorageClass name")
+		writeFieldError(w, 400, "storage_class", "Enter a valid Kubernetes StorageClass name or leave it blank for the default.")
 		return
 	}
 	if v.Owner == "" {
@@ -255,7 +255,7 @@ func (a *application) createVolume(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := a.checkStorageBudget(r.Context(), v.Owner, v.Name, v.Size); err != nil {
-			writeError(w, 403, err.Error())
+			writeValidationError(w, 403, err)
 			return
 		}
 	}
@@ -271,7 +271,7 @@ func (a *application) createVolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if existing.Owner != v.Owner || existing.Size != v.Size || existing.Class != v.Class {
-		writeError(w, 409, "volume name already in use with different settings")
+		writeFieldError(w, 409, "name", "This volume name is already in use with different settings. Choose a new name or retry with the existing settings.")
 		return
 	}
 	spec := object{"accessModes": []string{"ReadWriteMany"}, "resources": object{"requests": object{"storage": v.Size}}}
@@ -313,7 +313,7 @@ func (a *application) changeVolumeOwner(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if !validAccountName(input.Owner) {
-		writeError(w, 400, "provide a valid owner")
+		writeFieldError(w, 400, "owner", "Choose a valid owner.")
 		return
 	}
 	var exists bool
@@ -322,7 +322,7 @@ func (a *application) changeVolumeOwner(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if !exists {
-		writeError(w, 400, "owner must be an existing user")
+		writeFieldError(w, 400, "owner", "Choose an existing user as the volume owner.")
 		return
 	}
 	tx, err := a.db.Begin(r.Context())
@@ -357,7 +357,7 @@ func (a *application) resizeVolume(w http.ResponseWriter, r *http.Request, name 
 	}
 	requested, err := storageGi(input.Size)
 	if err != nil {
-		writeError(w, 400, err.Error())
+		writeFieldError(w, 400, "storage_size", err.Error())
 		return
 	}
 	var savedSize string
@@ -391,13 +391,13 @@ func (a *application) resizeVolume(w http.ResponseWriter, r *http.Request, name 
 	// Check the PVC too: a previous expansion may have succeeded before the
 	// database update failed. Retrying must never shrink the actual claim.
 	if requested < saved || requested < current {
-		writeError(w, 400, "shared volumes cannot shrink")
+		writeFieldError(w, 400, "storage_size", "Enter a size at least as large as the current shared disk. Shared disks cannot shrink.")
 		return
 	}
 	if requested > current {
 		if currentUser(r).Role != "admin" {
 			if err = a.checkStorageBudget(r.Context(), currentUser(r).Username, name, input.Size); err != nil {
-				writeError(w, 403, err.Error())
+				writeValidationError(w, 403, err)
 				return
 			}
 		}
@@ -429,8 +429,12 @@ func (a *application) shareVolume(w http.ResponseWriter, r *http.Request, name s
 	if !decodeShared(w, r, &input) {
 		return
 	}
-	if input.Users == nil || input.Groups == nil || !validNames(input.Users, validAccountName) || !validNames(input.Groups, validAccountName) {
-		writeError(w, 400, "provide unique users and groups arrays")
+	if input.Users == nil || !validNames(input.Users, validAccountName) {
+		writeFieldError(w, 400, "users", "Enter valid usernames without duplicates.")
+		return
+	}
+	if input.Groups == nil || !validNames(input.Groups, validAccountName) {
+		writeFieldError(w, 400, "groups", "Enter valid group names without duplicates.")
 		return
 	}
 	var removing bool
@@ -462,15 +466,23 @@ func (a *application) shareVolume(w http.ResponseWriter, r *http.Request, name s
 	for _, u := range input.Users {
 		if err == nil {
 			_, err = tx.Exec(r.Context(), `INSERT INTO volume_users VALUES($1,$2)`, name, u)
+			if violatesConstraint(err, "23503", "volume_users_username_fkey") {
+				writeFieldError(w, 400, "users", fmt.Sprintf("User %q does not exist.", u))
+				return
+			}
 		}
 	}
 	for _, g := range input.Groups {
 		if err == nil {
 			_, err = tx.Exec(r.Context(), `INSERT INTO volume_groups VALUES($1,$2)`, name, g)
+			if violatesConstraint(err, "23503", "volume_groups_group_name_fkey") {
+				writeFieldError(w, 400, "groups", fmt.Sprintf("Group %q does not exist.", g))
+				return
+			}
 		}
 	}
 	if err != nil {
-		writeError(w, 400, "all users and groups must exist")
+		writeError(w, 500, "Could not save shares.")
 		return
 	}
 	if err = tx.Commit(r.Context()); err != nil {
@@ -514,7 +526,7 @@ func (a *application) groupsAPI(w http.ResponseWriter, r *http.Request, parts []
 			return
 		}
 		if !validAccountName(input.Name) {
-			writeError(w, 400, "group name must start with a letter, contain letters, digits or internal hyphens, and be at most 40 characters")
+			writeFieldError(w, 400, "name", "Start with a letter and use only letters, digits or internal hyphens (up to 40 characters).")
 			return
 		}
 		if input.Owner == "" {
@@ -525,6 +537,10 @@ func (a *application) groupsAPI(w http.ResponseWriter, r *http.Request, parts []
 			return
 		}
 		if _, err := a.db.Exec(r.Context(), `INSERT INTO hub_groups VALUES($1,$2)`, input.Name, input.Owner); err != nil {
+			if violatesConstraint(err, "23505", "hub_groups_pkey") {
+				writeFieldError(w, 409, "name", "This group name is already in use.")
+				return
+			}
 			writeError(w, 409, "group exists or owner does not exist")
 			return
 		}
@@ -561,7 +577,7 @@ func (a *application) groupsAPI(w http.ResponseWriter, r *http.Request, parts []
 		return
 	}
 	if input.Members == nil || !validNames(input.Members, validAccountName) {
-		writeError(w, 400, "provide a unique members array")
+		writeFieldError(w, 400, "members", "Enter valid usernames without duplicates.")
 		return
 	}
 	var removing bool
@@ -613,11 +629,15 @@ func (a *application) groupsAPI(w http.ResponseWriter, r *http.Request, parts []
 		for _, m := range input.Members {
 			if err == nil {
 				_, err = tx.Exec(r.Context(), `INSERT INTO hub_group_members VALUES($1,$2)`, parts[1], m)
+				if violatesConstraint(err, "23503", "hub_group_members_username_fkey") {
+					writeFieldError(w, 400, "members", fmt.Sprintf("User %q does not exist.", m))
+					return
+				}
 			}
 		}
 	}
 	if err != nil {
-		writeError(w, 400, "all group members must be existing users")
+		writeError(w, 500, "Could not save group membership.")
 		return
 	}
 	if err = tx.Commit(r.Context()); err != nil {
@@ -676,7 +696,7 @@ func (a *application) mountVolumes(w http.ResponseWriter, r *http.Request, name 
 			return
 		}
 		if !allowed {
-			writeError(w, 403, "workspace owner does not have access to volume "+v)
+			writeFieldError(w, 403, "volumes."+v, "The workspace owner does not have access to volume "+v+".")
 			return
 		}
 		if e = a.kube.checkSharedClaim(r.Context(), v); e != nil {

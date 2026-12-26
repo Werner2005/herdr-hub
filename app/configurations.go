@@ -23,6 +23,9 @@ import (
 type configurationFile struct {
 	Key  string `json:"key"`
 	Path string `json:"path"`
+	UID  *int64 `json:"uid,omitempty"`
+	GID  *int64 `json:"gid,omitempty"`
+	Mode string `json:"mode,omitempty"`
 }
 type configurationEnv struct {
 	Key  string `json:"key"`
@@ -50,6 +53,9 @@ type resolvedConfiguration struct {
 
 var configurationKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 var configurationEnvPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var configurationModePattern = regexp.MustCompile(`^0[0-7]{3}$`)
+
+const maxConfigurationFileID = 2147483647
 
 func configurationResource(name string) string { return "herdr-config-" + name }
 func configurationKind(kind string) string {
@@ -86,28 +92,49 @@ func validateConfigurationMappings(items []resolvedConfiguration) error {
 	count := 0
 	for _, item := range items {
 		m, c := item.Mapping, item.Configuration
+		field := "configurations." + c.Name
 		if !c.Ready {
-			return fmt.Errorf("configuration %s is not ready; retry saving it", c.Name)
+			return fieldError{field, fmt.Sprintf("Configuration %s is not ready. Retry saving it.", c.Name)}
 		}
 		if len(m.Files)+len(m.Env) == 0 {
-			return fmt.Errorf("configuration %s needs a file or environment mapping", c.Name)
+			return fieldError{field, fmt.Sprintf("Add at least one file or environment mapping for %s.", c.Name)}
 		}
-		for _, f := range m.Files {
+		for i, f := range m.Files {
 			count++
-			if !slices.Contains(c.Keys, f.Key) || !validConfigurationPath(f.Path) {
-				return fmt.Errorf("invalid key or file path for configuration %s", c.Name)
+			row := fmt.Sprintf("%s.files.%d", field, i)
+			if !slices.Contains(c.Keys, f.Key) {
+				return fieldError{row + ".key", fmt.Sprintf("File mapping %d for %s: select an existing configuration key.", i+1, c.Name)}
+			}
+			if !validConfigurationPath(f.Path) {
+				return fieldError{row + ".path", fmt.Sprintf("File mapping %d for %s: use an absolute file path under /home/dev, /mnt/config or /mnt/secrets (up to 512 bytes). Avoid protected paths, ../, ./, repeated slashes and trailing slashes.", i+1, c.Name)}
+			}
+			if f.UID != nil && (*f.UID < 0 || *f.UID > maxConfigurationFileID) {
+				return fieldError{row + ".uid", "Enter a numeric file owner UID from 0 to 2147483647."}
+			}
+			if f.GID != nil && (*f.GID < 0 || *f.GID > maxConfigurationFileID) {
+				return fieldError{row + ".gid", "Enter a numeric file group GID from 0 to 2147483647."}
+			}
+			if f.Mode != "" && !configurationModePattern.MatchString(f.Mode) {
+				return fieldError{row + ".mode", "Enter a four-digit octal mode from 0000 to 0777, for example 0644."}
 			}
 			for _, previous := range files {
 				if previous == f.Path || strings.HasPrefix(previous, f.Path+"/") || strings.HasPrefix(f.Path, previous+"/") {
-					return fmt.Errorf("configuration file paths overlap")
+					return fieldError{row + ".path", fmt.Sprintf("File mapping %d for %s overlaps another mapping (%s). Choose a different path.", i+1, c.Name, previous)}
 				}
 			}
 			files = append(files, f.Path)
 		}
-		for _, e := range m.Env {
+		for i, e := range m.Env {
 			count++
-			if !slices.Contains(c.Keys, e.Key) || !validConfigurationEnv(e.Name) || envs[e.Name] {
-				return fmt.Errorf("invalid, reserved or duplicate environment variable %s", e.Name)
+			row := fmt.Sprintf("%s.env.%d", field, i)
+			if !slices.Contains(c.Keys, e.Key) {
+				return fieldError{row + ".key", fmt.Sprintf("Environment mapping %d for %s: select an existing configuration key.", i+1, c.Name)}
+			}
+			if !validConfigurationEnv(e.Name) {
+				return fieldError{row + ".name", fmt.Sprintf("Environment mapping %d for %s: use an unreserved name of up to 128 letters, digits or underscores, starting with a letter or underscore.", i+1, c.Name)}
+			}
+			if envs[e.Name] {
+				return fieldError{row + ".name", fmt.Sprintf("Environment mapping %d for %s uses a name already mapped. Choose a different name.", i+1, c.Name)}
 			}
 			envs[e.Name] = true
 		}
@@ -175,7 +202,7 @@ func resolveConfigurationCatalog(catalog []configuration, owner string, mappings
 			}
 		}
 		if !found {
-			return nil, fmt.Errorf("workspace owner does not own private configuration %s", m.Configuration)
+			return nil, fieldError{"configurations." + m.Configuration, fmt.Sprintf("The workspace owner does not own private configuration %s.", m.Configuration)}
 		}
 	}
 	if err := validateConfigurationMappings(items); err != nil {
@@ -263,7 +290,7 @@ func (a *application) configurationsAPI(w http.ResponseWriter, r *http.Request, 
 	}
 	if existing != nil {
 		if !existing.Ready && input.Data == nil {
-			writeError(w, 400, "provide all data values to retry an incomplete configuration save")
+			writeFieldError(w, 400, "replace_data", "Replace all stored values to retry an incomplete configuration save.")
 			return
 		}
 		c.Name, c.Owner, c.Kind, c.Keys = existing.Name, existing.Owner, existing.Kind, existing.Keys
@@ -276,8 +303,16 @@ func (a *application) configurationsAPI(w http.ResponseWriter, r *http.Request, 
 			writeError(w, 403, "create configurations for your own account")
 			return
 		}
-		if !validName(c.Name) || (c.Kind != "configmap" && c.Kind != "secret") || input.Data == nil {
-			writeError(w, 400, "provide name, kind (configmap or secret), and data")
+		if !validName(c.Name) {
+			writeFieldError(w, 400, "name", "Use a lowercase DNS-label name, at most 40 characters.")
+			return
+		}
+		if c.Kind != "configmap" && c.Kind != "secret" {
+			writeFieldError(w, 400, "kind", "Choose ConfigMap or Secret.")
+			return
+		}
+		if input.Data == nil {
+			writeError(w, 400, "Provide configuration data.")
 			return
 		}
 		owned := 0
@@ -286,7 +321,7 @@ func (a *application) configurationsAPI(w http.ResponseWriter, r *http.Request, 
 				owned++
 			}
 			if old.Name == c.Name {
-				writeError(w, 409, "configuration name already in use")
+				writeFieldError(w, 409, "name", "This configuration name is already in use.")
 				return
 			}
 		}
@@ -314,7 +349,7 @@ func (a *application) configurationsAPI(w http.ResponseWriter, r *http.Request, 
 		size := 0
 		for key, value := range input.Data {
 			if len(key) > 253 || !configurationKeyPattern.MatchString(key) || key == "." || key == ".." {
-				writeError(w, 400, "invalid configuration key")
+				writeFieldError(w, 400, "data."+key, "Use up to 253 letters, digits, dots, underscores or hyphens. A key cannot be . or ..")
 				return
 			}
 			size += len(key) + len(value)
@@ -328,7 +363,7 @@ func (a *application) configurationsAPI(w http.ResponseWriter, r *http.Request, 
 	}
 	if c.Global || len(c.Mapping.Files)+len(c.Mapping.Env) > 0 {
 		if err = validateConfigurationMappings([]resolvedConfiguration{{c, c.Mapping}}); err != nil {
-			writeError(w, 400, err.Error())
+			writeValidationError(w, 400, err)
 			return
 		}
 	}
@@ -489,7 +524,7 @@ func (a *application) mapConfigurations(w http.ResponseWriter, r *http.Request, 
 	}
 	resolved, err := a.resolveConfigurations(r.Context(), item.Owner, input.Configurations)
 	if err != nil {
-		writeError(w, 400, err.Error())
+		writeValidationError(w, 400, err)
 		return
 	}
 	// Persist desired state first; the worker retries failed runtime updates.
@@ -703,6 +738,9 @@ func managedConfigurationEnv(e object) bool {
 	return false
 }
 func addConfigurationMappings(pod object, items []resolvedConfiguration) {
+	const stagedVolume = "config-file-staged"
+	var stagingMounts []object
+	var stagingArgs []string
 	volumes := []object{}
 	for _, v := range objects(pod["volumes"]) {
 		name, _ := v["name"].(string)
@@ -733,17 +771,37 @@ func addConfigurationMappings(pod object, items []resolvedConfiguration) {
 				name := fmt.Sprintf("config-file-%d", index)
 				index++
 				v := object{"name": name}
-				source := object{"items": []object{{"key": f.Key, "path": "value"}}, "defaultMode": 292}
+				source := object{"items": []object{{"key": f.Key, "path": "value"}}}
+				defaultMode := 0o444
 				if item.Configuration.Kind == "secret" {
 					source["secretName"] = resource
-					source["defaultMode"] = 288
+					defaultMode = 0o440
 					v["secret"] = source
 				} else {
 					source["name"] = resource
 					v["configMap"] = source
 				}
+				source["defaultMode"] = defaultMode
 				volumes = append(volumes, v)
-				mounts = append(mounts, object{"name": name, "mountPath": f.Path, "subPath": "value", "readOnly": true})
+				mount := object{"name": name, "mountPath": f.Path, "subPath": "value", "readOnly": true}
+				if f.UID != nil || f.GID != nil || f.Mode != "" {
+					uid, gid := int64(0), int64(1001)
+					if f.UID != nil {
+						uid = *f.UID
+					}
+					if f.GID != nil {
+						gid = *f.GID
+					}
+					mode := f.Mode
+					if mode == "" {
+						mode = fmt.Sprintf("%04o", defaultMode)
+					}
+					input := "/input-" + name
+					stagingMounts = append(stagingMounts, object{"name": name, "mountPath": input, "readOnly": true})
+					stagingArgs = append(stagingArgs, input+"/value", "/output/"+name, fmt.Sprintf("%d:%d", uid, gid), mode)
+					mount["name"], mount["subPath"] = stagedVolume, name
+				}
+				mounts = append(mounts, mount)
 			}
 			for _, e := range item.Mapping.Env {
 				kind := "configMapKeyRef"
@@ -754,6 +812,55 @@ func addConfigurationMappings(pod object, items []resolvedConfiguration) {
 			}
 		}
 		c["volumeMounts"], c["env"] = mounts, envs
+	}
+	initContainers := objects(pod["initContainers"])
+	stagingIndex := slices.IndexFunc(initContainers, func(c object) bool {
+		return c["name"] == "herdr-configuration-files"
+	})
+	if len(stagingArgs) > 0 {
+		volumes = append(volumes, object{"name": stagedVolume, "emptyDir": object{"medium": "Memory"}})
+		stagingMounts = append(stagingMounts, object{"name": stagedVolume, "mountPath": "/output"})
+		initializer := object{
+			"name":                     "herdr-configuration-files",
+			"image":                    workspaceInitImage,
+			"imagePullPolicy":          "IfNotPresent",
+			"terminationMessagePath":   "/dev/termination-log",
+			"terminationMessagePolicy": "File",
+			"resources":                object{},
+			"securityContext": object{
+				"runAsUser": 0, "runAsGroup": 0, "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
+				"capabilities": object{"drop": []string{"ALL"}, "add": []string{"CHOWN", "DAC_OVERRIDE", "FOWNER"}},
+			},
+			// Projected files cannot be chowned in place. Copy only the selected keys
+			// to tmpfs, and never pass file contents or workspace paths to the shell.
+			"command": []string{"sh", "-ec", `
+umask 077
+while [ "$#" -gt 0 ]; do
+  rm -f -- "$2"
+  cp -- "$1" "$2"
+  chown -- "$3" "$2"
+  chmod -- "$4" "$2"
+  shift 4
+done
+`, "configuration-files"},
+			"args": stagingArgs, "volumeMounts": stagingMounts,
+		}
+		if stagingIndex < 0 {
+			initContainers = append(initContainers, initializer)
+		} else {
+			// Preserve resource requests and limits added by admission.
+			if resources, ok := initContainers[stagingIndex]["resources"]; ok {
+				initializer["resources"] = resources
+			}
+			initContainers[stagingIndex] = initializer
+		}
+	} else if stagingIndex >= 0 {
+		initContainers = slices.Delete(initContainers, stagingIndex, stagingIndex+1)
+	}
+	if len(initContainers) == 0 {
+		delete(pod, "initContainers")
+	} else {
+		pod["initContainers"] = initContainers
 	}
 	pod["volumes"] = volumes
 }

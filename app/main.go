@@ -399,16 +399,16 @@ func (a *application) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validName(item.Name) {
-		writeError(w, 400, "name must be a lowercase DNS label, at most 40 characters")
+		writeFieldError(w, 400, "name", "Use a lowercase DNS-label name, at most 40 characters.")
 		return
 	}
 	if strings.HasPrefix(item.Name, "shared-") || strings.HasPrefix(item.Name, "config-") || strings.HasPrefix(item.Name, "export-") || strings.HasPrefix(item.Name, "wl-") {
-		writeError(w, 400, "workspace names starting with shared-, config-, export- or wl- are reserved")
+		writeFieldError(w, 400, "name", "Workspace names starting with shared-, config-, export- or wl- are reserved.")
 		return
 	}
 	keys, keyErr := normalizePublicKeys(item.SSHKey)
 	if keyErr != nil || keys == "" {
-		writeError(w, 400, "provide at least one valid OpenSSH public key, not a private key")
+		writeFieldError(w, 400, "ssh_public_key", "Provide at least one valid OpenSSH public key, not a private key.")
 		return
 	}
 	item.SSHKey = keys
@@ -422,22 +422,26 @@ func (a *application) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if item.Owner != "" {
 		var exists bool
-		if err := a.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM hub_users WHERE username=$1)`, item.Owner).Scan(&exists); err != nil || !exists {
-			writeError(w, 400, "owner must be an existing user")
+		if err := a.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM hub_users WHERE username=$1)`, item.Owner).Scan(&exists); err != nil {
+			writeError(w, 500, "Could not check the workspace owner.")
+			return
+		}
+		if !exists {
+			writeFieldError(w, 400, "owner", "Choose an existing user as the workspace owner.")
 			return
 		}
 	}
 	// Validate private attachments and global collisions before saving anything
 	// or reserving runtime resources. Admins still act for the workspace owner.
 	if _, err := a.resolveConfigurations(r.Context(), item.Owner, item.Configurations); err != nil {
-		writeError(w, 400, err.Error())
+		writeValidationError(w, 400, err)
 		return
 	}
 	if item.StorageSize == "" {
 		item.StorageSize = a.kube.storageSize
 	}
 	if _, err := storageGi(item.StorageSize); err != nil {
-		writeError(w, 400, err.Error())
+		writeFieldError(w, 400, "storage_size", err.Error())
 		return
 	}
 	// Reattached homes keep their actual capacity. Expansion is a separate,
@@ -478,7 +482,7 @@ func (a *application) create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err = item.Resources.validate(); err != nil {
-		writeError(w, 400, err.Error())
+		writeValidationError(w, 400, err)
 		return
 	}
 	// Workspace and initial mappings must be atomic. Provisioning starts only
@@ -490,6 +494,10 @@ func (a *application) create(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	_, err = tx.Exec(r.Context(), "INSERT INTO workspaces(name,ssh_public_key,ssh_listener,ssh_port,owner,storage_size,resources) VALUES($1,$2,$3,$4,$5,$6,$7)", item.Name, item.SSHKey, item.SSHListener, item.SSHPort, item.Owner, item.StorageSize, item.Resources)
+	if violatesConstraint(err, "23505", "workspaces_pkey") {
+		writeFieldError(w, 409, "name", "This workspace name is already in use.")
+		return
+	}
 	if err != nil {
 		writeError(w, 409, "workspace name or SSH listener is already in use, or database insert failed")
 		return

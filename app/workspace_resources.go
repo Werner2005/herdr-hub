@@ -16,7 +16,7 @@ func (a *application) updateWorkspaceResources(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if err := input.validate(); err != nil {
-		writeError(w, 400, err.Error())
+		writeValidationError(w, 400, err)
 		return
 	}
 	if currentUser(r).Role != "admin" {
@@ -26,7 +26,7 @@ func (a *application) updateWorkspaceResources(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if err = limits.checkResources(input); err != nil {
-			writeError(w, 403, err.Error())
+			writeValidationError(w, 403, err)
 			return
 		}
 	}

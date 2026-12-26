@@ -187,6 +187,9 @@ func (k *kubernetes) remove(ctx context.Context, kind, name string) error {
 	}
 	return err
 }
+
+const workspaceInitImage = "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+
 func (k *kubernetes) resources(w workspace, token string) []object {
 	pullPolicy := env("WORKSPACE_IMAGE_PULL_POLICY", "IfNotPresent")
 	name := resourceName(w.Name)
@@ -209,7 +212,7 @@ func (k *kubernetes) resources(w workspace, token string) []object {
 	pod := object{
 		"automountServiceAccountToken": false,
 		"securityContext":              object{"fsGroup": 1001, "fsGroupChangePolicy": "OnRootMismatch", "seccompProfile": object{"type": "RuntimeDefault"}},
-		"initContainers":               []object{{"name": "home-permissions", "image": "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662", "securityContext": object{"runAsUser": 0, "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": object{"drop": []string{"ALL"}, "add": []string{"CHOWN", "DAC_OVERRIDE", "FOWNER"}}}, "command": []string{"sh", "-c", "mkdir -p /home/dev/workspace && chown 1001:1001 /home/dev /home/dev/workspace"}, "volumeMounts": []object{{"name": "home", "mountPath": "/home/dev"}}}},
+		"initContainers":               []object{{"name": "home-permissions", "image": workspaceInitImage, "securityContext": object{"runAsUser": 0, "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": object{"drop": []string{"ALL"}, "add": []string{"CHOWN", "DAC_OVERRIDE", "FOWNER"}}}, "command": []string{"sh", "-c", "mkdir -p /home/dev/workspace && chown 1001:1001 /home/dev /home/dev/workspace"}, "volumeMounts": []object{{"name": "home", "mountPath": "/home/dev"}}}},
 		"containers":                   []object{{"name": "herdr", "image": k.image, "imagePullPolicy": pullPolicy, "ports": []object{{"name": "web", "containerPort": 7317}, {"name": "ssh", "containerPort": 2222}}, "env": []object{{"name": "HOST", "value": "0.0.0.0"}, {"name": "PORT", "value": "7317"}, {"name": "HERDR_WEB_TOKEN", "valueFrom": object{"secretKeyRef": object{"name": name, "key": "token"}}}}, "volumeMounts": []object{{"name": "home", "mountPath": "/home/dev"}, {"name": "ssh-keys", "mountPath": "/run/ssh-keys/authorized_keys", "subPath": "authorized_keys", "readOnly": true}}, "startupProbe": object{"httpGet": object{"path": "/api/health", "port": "web"}, "periodSeconds": 5, "failureThreshold": 120}, "readinessProbe": object{"httpGet": object{"path": "/api/health", "port": "web"}, "periodSeconds": 10}, "resources": w.Resources.kubernetesResources()}},
 		"volumes":                      []object{{"name": "home", "persistentVolumeClaim": object{"claimName": name}}, {"name": "ssh-keys", "secret": object{"secretName": name, "defaultMode": 288, "items": []object{{"key": "authorized_keys", "path": "authorized_keys"}}}}},
 	}

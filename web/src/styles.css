@@ -14,12 +14,13 @@
   --text: #0f172a;
   --muted: #475569;
   --soft: #eff6ff;
+  --validation-error: #b42318;
   --sidebar-width: 220px;
   --topbar-height: 56px;
   color-scheme: light;
 }
 
-:root[data-theme="dark"] { color-scheme: dark; --background: #000; --text: #f1f5f9; --surface: #0a0a0a; --bar: #000; --line: #334155; --accent: #60a5fa; --accent-hover: #93c5fd; --button-text: #000; --muted: #94a3b8; --soft: #0b1b33; }
+:root[data-theme="dark"] { color-scheme: dark; --background: #000; --text: #f1f5f9; --surface: #0a0a0a; --bar: #000; --line: #334155; --accent: #60a5fa; --accent-hover: #93c5fd; --button-text: #000; --muted: #94a3b8; --soft: #0b1b33; --validation-error: #ff958c; }
 
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 320px; min-height: 100vh; }
@@ -84,12 +85,25 @@ a { color: var(--accent); }
 .primary-button:hover:not(:disabled) { background: var(--accent-hover); }
 .secondary-button:hover:not(:disabled) { background: var(--soft); }
 .date-pill { padding: 5px 10px; border-radius: 20px; background: var(--soft); color: var(--accent); font-size: 12px; }
-.name-picker { position: relative; margin: 20px 0; }
+.name-picker { margin: 20px 0; }
+.name-picker-control { position: relative; }
 .hub-card .name-picker label { margin: 0; }
-.name-suggestions { position: absolute; top: 75px; left: 0; right: 0; z-index: 5; max-height: 220px; overflow-y: auto; list-style: none; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: 0 4px 12px #0002; }
+.name-suggestions { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 5; max-height: 220px; overflow-y: auto; list-style: none; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: 0 4px 12px #0002; }
 .name-suggestions li { padding: 10px 12px; cursor: pointer; }
 .name-suggestions li:hover, .name-suggestions li[aria-selected="true"] { background: var(--soft); color: var(--accent); }
 .error-banner { padding: 14px; border: 1px solid var(--accent); border-radius: 8px; background: var(--soft); color: var(--text); overflow-wrap: anywhere; }
+.hub-card :is(input, textarea, select):is(:user-invalid, [aria-invalid="true"]) { border-color: var(--validation-error); outline: 2px solid var(--validation-error); outline-offset: 1px; scroll-margin-top: calc(var(--topbar-height) + 12px); }
+form:has(.field-error) > .form-error { display: none; }
+.field-error {
+  position: relative; display: block; width: fit-content; max-width: 100%; margin-top: 9px;
+  padding: 6px 10px; border: 1px solid var(--validation-error); border-radius: 6px;
+  background: var(--surface); color: var(--validation-error); font-size: .875rem;
+  font-weight: normal; overflow-wrap: anywhere;
+}
+.field-error::before {
+  content: ""; position: absolute; top: -5px; inset-inline-start: 14px; width: 8px; height: 8px;
+  background: inherit; border-top: 1px solid; border-left: 1px solid; transform: rotate(45deg);
+}
 .modal-overlay { position: fixed; inset: 0; width: min(680px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; border: 0; border-radius: 14px; background: var(--surface); color: var(--text); overflow: auto; overscroll-behavior: contain; box-shadow: 0 16px 64px #0006; }
 .modal-overlay::backdrop { background: #0009; }
 .modal-panel { margin: 0; overflow-wrap: anywhere; }

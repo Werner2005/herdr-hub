@@ -70,8 +70,12 @@ func (a *application) apiTokens(w http.ResponseWriter, r *http.Request, parts []
 		if input.Username == "" {
 			input.Username = currentUser(r).Username
 		}
-		if len(input.Name) == 0 || len(input.Name) > 100 || !validAccountName(input.Username) {
-			writeError(w, 400, "provide a token name (1–100 bytes) and an admin username")
+		if len(input.Name) == 0 || len(input.Name) > 100 {
+			writeFieldError(w, 400, "name", "Enter a token name of 1–100 bytes. Some characters use more than one byte.")
+			return
+		}
+		if !validAccountName(input.Username) {
+			writeFieldError(w, 400, "username", "Provide a valid admin username.")
 			return
 		}
 		var random [48]byte

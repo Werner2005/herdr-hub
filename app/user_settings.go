@@ -23,11 +23,11 @@ func (a *application) manageUser(w http.ResponseWriter, r *http.Request, usernam
 			return
 		}
 		if input.Role != nil && *input.Role != "admin" && *input.Role != "user" {
-			writeError(w, 400, "role must be admin or user")
+			writeFieldError(w, 400, "role", "Choose Admin or User.")
 			return
 		}
 		if input.Password != nil && (len(*input.Password) < 12 || len(*input.Password) > 72) {
-			writeError(w, 400, "password must be 12–72 bytes")
+			writeFieldError(w, 400, "password", "Use a password of 12–72 bytes. Some characters use more than one byte.")
 			return
 		}
 	}
@@ -58,7 +58,7 @@ func (a *application) manageUser(w http.ResponseWriter, r *http.Request, usernam
 			return
 		}
 		if count <= 1 {
-			writeError(w, 409, "at least one admin account must remain")
+			writeFieldError(w, 409, "role", "At least one admin account must remain.")
 			return
 		}
 	}

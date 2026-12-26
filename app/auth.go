@@ -174,8 +174,20 @@ func (a *application) users(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 		Role     string `json:"role"`
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input) != nil || !validAccountName(input.Username) || len(input.Password) < 12 || len(input.Password) > 72 || (input.Role != "admin" && input.Role != "user") {
-		writeError(w, 400, "use a username starting with a letter, containing letters, digits or internal hyphens (max 40 characters), a 12–72 byte password, and admin or user role")
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input) != nil {
+		writeError(w, 400, "Invalid account details.")
+		return
+	}
+	if !validAccountName(input.Username) {
+		writeFieldError(w, 400, "username", "Start with a letter and use only letters, digits or internal hyphens (up to 40 characters).")
+		return
+	}
+	if len(input.Password) < 12 || len(input.Password) > 72 {
+		writeFieldError(w, 400, "password", "Use a password of 12–72 bytes. Some characters use more than one byte.")
+		return
+	}
+	if input.Role != "admin" && input.Role != "user" {
+		writeFieldError(w, 400, "role", "Choose Admin or User.")
 		return
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
@@ -184,7 +196,11 @@ func (a *application) users(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err = a.db.Exec(r.Context(), `INSERT INTO hub_users(username,password_hash,role) VALUES($1,$2,$3)`, input.Username, string(hash), input.Role); err != nil {
-		writeError(w, 409, "username already exists or database unavailable")
+		if violatesConstraint(err, "23505", "hub_users_pkey") {
+			writeFieldError(w, 409, "username", "This username is already in use.")
+			return
+		}
+		writeError(w, 500, "Could not save the account.")
 		return
 	}
 	writeJSON(w, 201, identity{input.Username, input.Role})

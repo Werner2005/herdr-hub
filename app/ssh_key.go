@@ -81,7 +81,7 @@ func (a *application) updateSSHKey(w http.ResponseWriter, r *http.Request, name 
 	}
 	key, err := normalizePublicKeys(*input.Key)
 	if err != nil {
-		writeError(w, 400, err.Error())
+		writeFieldError(w, 400, "ssh_public_key", err.Error())
 		return
 	}
 	item, err := a.load(r.Context(), name)

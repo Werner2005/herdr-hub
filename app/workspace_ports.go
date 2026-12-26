@@ -40,12 +40,18 @@ func (p workspacePort) route() (string, string) {
 	}
 }
 func validateWorkspacePort(p workspacePort) error {
-	if !validName(p.Name) || (p.Protocol != "HTTP" && p.Protocol != "TCP" && p.Protocol != "UDP") || p.InternalPort < 1 || p.InternalPort > 65535 {
-		return fmt.Errorf("provide a valid name, HTTP/TCP/UDP protocol and internal port (1–65535)")
+	if !validName(p.Name) {
+		return fieldError{"name", "Use a lowercase DNS-label name, at most 40 characters."}
+	}
+	if p.Protocol != "HTTP" && p.Protocol != "TCP" && p.Protocol != "UDP" {
+		return fieldError{"protocol", "Choose HTTP, TCP or UDP."}
+	}
+	if p.InternalPort < 1 || p.InternalPort > 65535 {
+		return fieldError{"internal_port", "Enter a port from 1 to 65535."}
 	}
 	// Do not create alternate access paths to the built-in control services.
 	if p.InternalPort == 2222 || p.InternalPort == 7317 {
-		return fmt.Errorf("built-in SSH and web ports cannot be exported")
+		return fieldError{"internal_port", "Built-in SSH and web ports (2222 and 7317) cannot be exported."}
 	}
 	return nil
 }
@@ -183,7 +189,7 @@ func (a *application) portsAPI(w http.ResponseWriter, r *http.Request, parts []s
 		}
 		p := workspacePort{Name: input.Name, Protocol: strings.ToUpper(input.Protocol), InternalPort: input.InternalPort}
 		if err = validateWorkspacePort(p); err != nil {
-			writeError(w, 400, err.Error())
+			writeValidationError(w, 400, err)
 			return
 		}
 		if len(item.Ports) >= 16 {
@@ -192,7 +198,7 @@ func (a *application) portsAPI(w http.ResponseWriter, r *http.Request, parts []s
 		}
 		for _, old := range item.Ports {
 			if old.Name == p.Name {
-				writeError(w, 409, "export name already exists; remove it before replacing")
+				writeFieldError(w, 409, "name", "This export name already exists. Choose a different name or remove the existing export first.")
 				return
 			}
 		}

@@ -1,9 +1,16 @@
 import React, { useState } from "react";
-import { validPortDraft } from "./workspace-ports.js";
+import { Field, Form } from "./form.jsx";
+import { portDraftError } from "./workspace-ports.js";
 
 export function WorkspacePorts({ item, api, action, busy }) {
  const [name,setName]=useState(""), [protocol,setProtocol]=useState("HTTP"), [port,setPort]=useState("3000");
  const disabled=busy||["deleting","undeploying"].includes(item.status);
+ async function save(){
+  const error=portDraftError(name,protocol,port,item.ports||[]);
+  if(error)throw Object.assign(new Error(error.message),{field:error.field});
+  await api(`workspaces/${item.name}/ports`,"POST",{name,protocol,internal_port:Number(port)});
+  setName("");
+ }
  return <section aria-label={`Exposed ports for ${item.name}`}>
   <h4>Exposed ports</h4>
    <p className="intro-copy">Exports are accessible to anyone who can reach the gateway, without Hub authentication. Protect sensitive apps yourself. Only expose trusted HTTP apps: browser cookies can be shared across ports of the workspace hostname. Apps must listen on 0.0.0.0, not localhost. HTTP exports use HTTPS at the gateway.</p>
@@ -14,12 +21,12 @@ export function WorkspacePorts({ item, api, action, busy }) {
    </div>
    <button type="button" className="secondary-button" disabled={disabled} onClick={()=>{if(confirm(`Remove ${mapping.name}? External connections to this export will stop.`))action(()=>api(`workspaces/${item.name}/ports/${mapping.name}`,"DELETE"));}}>Remove</button>
   </li>)}</ul>
-  <form onSubmit={e=>{e.preventDefault();action(async()=>{await api(`workspaces/${item.name}/ports`,"POST",{name,protocol,internal_port:Number(port)});setName("");});}}>
-   <label>Export name<input required maxLength={40} pattern="[a-z]([a-z0-9-]*[a-z0-9])?" value={name} disabled={disabled} onChange={e=>setName(e.target.value)} placeholder="my-app"/></label>
-   <label>Protocol<select disabled={disabled} value={protocol} onChange={e=>setProtocol(e.target.value)}>{["HTTP","TCP","UDP"].map(value=><option key={value}>{value}</option>)}</select></label>
-   <label>Internal port<input required type="number" min="1" max="65535" step="1" disabled={disabled} value={port} onChange={e=>setPort(e.target.value)}/></label>
+   <Form action={action} busy={busy} onSubmit={save}>
+    <label>Export name<Field name="name" required maxLength={40} pattern="[a-z]([a-z0-9\-]*[a-z0-9])?" title="Start with a lowercase letter. Use lowercase letters, digits or internal hyphens." value={name} disabled={disabled} onChange={e=>setName(e.target.value)} placeholder="my-app"/></label>
+    <label>Protocol<Field as="select" name="protocol" disabled={disabled} value={protocol} onChange={e=>setProtocol(e.target.value)}>{["HTTP","TCP","UDP"].map(value=><option key={value}>{value}</option>)}</Field></label>
+    <label>Internal port<Field name="internal_port" required type="number" min="1" max="65535" step="1" disabled={disabled} value={port} onChange={e=>setPort(e.target.value)}/></label>
    <p className="intro-copy">All exports use {item.name}'s workspace hostname with an automatically assigned external port. HTTP exports use HTTPS on that port; the workspace web UI stays on port 443. Mappings are retained while undeployed. Ready means the gateway accepted the route, not that your app is running.</p>
-   <button className="secondary-button" disabled={disabled||!validPortDraft(name,protocol,port,item.ports||[])}>Expose port</button>
-  </form>
+    <button className="secondary-button" disabled={disabled}>Expose port</button>
+   </Form>
  </section>;
 }

@@ -17,12 +17,12 @@ for configuration, security boundaries and remaining interactive-session work.
 
 | Artifact | Location |
 | --- | --- |
-| Workspace image | `ghcr.io/werner2005/herdr-hub/workspace:v0.3.5` |
-| Hub image | `ghcr.io/werner2005/herdr-hub/hub:v0.3.5` |
+| Workspace image | `ghcr.io/werner2005/herdr-hub/workspace:v0.3.6` |
+| Hub image | `ghcr.io/werner2005/herdr-hub/hub:v0.3.6` |
 | Helm chart | `oci://ghcr.io/werner2005/herdr-hub/charts/herdr-hub` |
 
-Images support Linux **amd64 and arm64**. The current release is **v0.3.5**;
-its Helm chart version is **0.3.5**. Published artifacts are public and require
+Images support Linux **amd64 and arm64**. The current release is **v0.3.6**;
+its Helm chart version is **0.3.6**. Published artifacts are public and require
 no registry credentials. SHA tags identify tested builds; `main` tracks the
 development branch and `latest` tracks the most recently published stable release.
 Prefer an explicit release or digest in production.
@@ -37,7 +37,7 @@ docker run -d --name herdr-workspace \
   -p 127.0.0.1:7317:7317 -p 127.0.0.1:2222:2222 \
   -e OVIS_TOKEN \
   -v herdr-home:/home/dev \
-  ghcr.io/werner2005/herdr-hub/workspace:v0.3.5
+  ghcr.io/werner2005/herdr-hub/workspace:v0.3.6
 ```
 
 Retain your token securely and use it to sign in at <http://localhost:7317>.
@@ -57,6 +57,33 @@ A script that exits with a nonzero status stops workspace startup.
 
 Startup requires outbound access to package repositories. Existing homes and
 user-managed tools are preserved; deleting a container does not delete its volume.
+
+### Trust an internal CA in all workspaces
+
+Admin-managed global ConfigMaps can mount files below `/usr/local/`, including
+CA certificates and local tool configuration. Herdr's own installed paths
+remain protected. To distribute a CA, create a ConfigMap, select
+**Automatically map to ALL workspaces**, add the public PEM CA certificate and
+a startup script as separate keys, and map them as follows:
+
+| Key | Absolute file path |
+| --- | --- |
+| `cluster-ca.crt` | `/usr/local/share/ca-certificates/cluster-ca.crt` |
+| `00-update-ca-certificates.sh` | `/home/dev/startup.sh.d/00-update-ca-certificates.sh` |
+
+Use one PEM certificate per `.crt` file. The startup script can be:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+sudo update-ca-certificates
+```
+
+Default file permissions are sufficient. This updates Ubuntu's trust store
+after `~/startup.sh` and before system updates and service startup. If APT
+package restoration in `~/startup.sh` itself needs the CA, refresh the trust
+store before that restoration step instead. Saving the global mapping restarts
+affected running workspaces.
 
 ## Install Hub on Kubernetes
 
@@ -95,7 +122,7 @@ kubectl create secret generic herdr-hub-auth -n herdr \
 
 helm upgrade --install herdr-hub \
   oci://ghcr.io/werner2005/herdr-hub/charts/herdr-hub \
-  --version 0.3.5 --namespace herdr \
+  --version 0.3.6 --namespace herdr \
   -f values.yaml --wait --timeout 10m
 
 kubectl wait -n herdr certificate/hub-gateway-tls \
@@ -178,8 +205,8 @@ To release:
 3. Push a version tag, for example:
 
    ```sh
-   git tag -a v0.3.5 -m "Herdr Hub v0.3.5"
-   git push origin v0.3.5
+   git tag -a v0.3.6 -m "Herdr Hub v0.3.6"
+   git push origin v0.3.6
    ```
 
 Tags use `vMAJOR.MINOR` or `vMAJOR.MINOR.PATCH`; Helm always uses three components.

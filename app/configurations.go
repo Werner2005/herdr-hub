@@ -64,12 +64,22 @@ func configurationKind(kind string) string {
 	}
 	return "configmaps"
 }
-func validConfigurationPath(p string) bool {
+func validConfigurationPath(p string, allowLocalInstall bool) bool {
 	if len(p) > 512 || strings.ContainsAny(p, "\x00\r\n") || path.Clean(p) != p {
 		return false
 	}
 	allowed := strings.HasPrefix(p, "/home/dev/") || strings.HasPrefix(p, "/mnt/config/") || strings.HasPrefix(p, "/mnt/secrets/")
-	for _, reserved := range []string{"/home/dev/.ssh", "/home/dev/.local", "/home/dev/.bun", "/home/dev/.config/herdr", "/home/dev/.config/herdr-web-ui", "/home/dev/.config/ovis"} {
+	if allowLocalInstall && strings.HasPrefix(p, "/usr/local/") {
+		if p == "/usr/local/bin" || strings.HasPrefix(p, "/usr/local/bin/herdr-") {
+			return false
+		}
+		allowed = true
+	}
+	for _, reserved := range []string{
+		"/home/dev/.ssh", "/home/dev/.local", "/home/dev/.bun",
+		"/home/dev/.config/herdr", "/home/dev/.config/herdr-web-ui", "/home/dev/.config/ovis",
+		"/usr/local/bin/herdr", "/usr/local/bin/fd", "/usr/local/share/herdr", "/usr/local/share/licenses/herdr-hub",
+	} {
 		if p == reserved || strings.HasPrefix(p, reserved+"/") || strings.HasPrefix(reserved, p+"/") {
 			return false
 		}
@@ -93,6 +103,8 @@ func validateConfigurationMappings(items []resolvedConfiguration) error {
 	for _, item := range items {
 		m, c := item.Mapping, item.Configuration
 		field := "configurations." + c.Name
+		// The catalog only allows admins to create or edit global configurations.
+		allowLocalInstall := c.Global && c.Kind == "configmap"
 		if !c.Ready {
 			return fieldError{field, fmt.Sprintf("Configuration %s is not ready. Retry saving it.", c.Name)}
 		}
@@ -105,8 +117,15 @@ func validateConfigurationMappings(items []resolvedConfiguration) error {
 			if !slices.Contains(c.Keys, f.Key) {
 				return fieldError{row + ".key", fmt.Sprintf("File mapping %d for %s: select an existing configuration key.", i+1, c.Name)}
 			}
-			if !validConfigurationPath(f.Path) {
-				return fieldError{row + ".path", fmt.Sprintf("File mapping %d for %s: use an absolute file path under /home/dev, /mnt/config or /mnt/secrets (up to 512 bytes). Avoid protected paths, ../, ./, repeated slashes and trailing slashes.", i+1, c.Name)}
+			if !validConfigurationPath(f.Path, allowLocalInstall) {
+				locations := "/home/dev, /mnt/config or /mnt/secrets"
+				if allowLocalInstall {
+					locations = "/home/dev, /mnt/config, /mnt/secrets or /usr/local"
+				} else if strings.HasPrefix(f.Path, "/usr/local/") {
+					return fieldError{row + ".path", "Only admin-managed global ConfigMaps can mount files under /usr/local."}
+				}
+				message := "Use a clean absolute file path under " + locations + " (up to 512 bytes). Avoid protected paths, ../, ./, repeated slashes and trailing slashes."
+				return fieldError{row + ".path", fmt.Sprintf("File mapping %d for %s: %s", i+1, c.Name, message)}
 			}
 			if f.UID != nil && (*f.UID < 0 || *f.UID > maxConfigurationFileID) {
 				return fieldError{row + ".uid", "Enter a numeric file owner UID from 0 to 2147483647."}

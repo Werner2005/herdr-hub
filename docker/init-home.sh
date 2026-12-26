@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-mkdir -p "$HOME/.local/bin" "$HOME/workspace" "$HOME/.ssh"
+mkdir -p "$HOME/.local/bin" "$HOME/workspace" "$HOME/.ssh" "$HOME/startup.sh.d"
 
 # Also treat dangling symlinks as existing user files. Never replace them.
 seed_file() {

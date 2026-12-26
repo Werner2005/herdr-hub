@@ -18,6 +18,10 @@ fi
 
 herdr-init-home
 bash "$HOME/startup.sh"
+for startup_script in "$HOME"/startup.sh.d/*.sh; do
+  [[ -f "$startup_script" ]] || continue
+  bash "$startup_script"
+done
 sudo /usr/local/bin/herdr-update-packages --startup
 
 ssh_host_key_dir=/home/dev/.ssh/hostkeys

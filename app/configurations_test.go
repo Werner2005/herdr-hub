@@ -21,12 +21,12 @@ func testConfigurationItems() []resolvedConfiguration {
 
 func TestConfigurationValidation(t *testing.T) {
 	for _, p := range []string{"/home/dev/.gitconfig", "/home/dev/.config/tool/settings.json", "/home/dev/workspace/.env", "/mnt/config/tool/file", "/mnt/secrets/token"} {
-		if !validConfigurationPath(p) {
+		if !validConfigurationPath(p, false) {
 			t.Errorf("valid path rejected: %s", p)
 		}
 	}
 	for _, p := range []string{"", "/etc/passwd", "/run/ssh-keys/authorized_keys", "/home/dev", "/home/dev/workspace", "/home/dev/.ssh/key", "/home/dev/.config", "/home/dev/.config/herdr/env", "/home/dev/.config/ovis/env", "/home/dev/.config/herdr-web-ui/env", "/home/dev/.local/bin/herdr", "/mnt/shared/a/file", "/home/dev/../root/file", "/home/dev/a/", "/home/dev/a\nfile"} {
-		if validConfigurationPath(p) {
+		if validConfigurationPath(p, false) {
 			t.Errorf("unsafe path accepted: %s", p)
 		}
 	}
@@ -62,6 +62,40 @@ func TestConfigurationValidation(t *testing.T) {
 	items[0].Configuration.Ready = false
 	if validateConfigurationMappings(items) == nil {
 		t.Fatal("unready configuration accepted")
+	}
+}
+
+func TestGlobalConfigMapLocalInstallPaths(t *testing.T) {
+	tests := []struct {
+		name, kind, path string
+		global, valid    bool
+	}{
+		{"global CA", "configmap", "/usr/local/share/ca-certificates/cluster-ca.crt", true, true},
+		{"private CA", "configmap", "/usr/local/share/ca-certificates/cluster-ca.crt", false, false},
+		{"secret CA", "secret", "/usr/local/share/ca-certificates/cluster-ca.crt", true, false},
+		{"local executable", "configmap", "/usr/local/bin/team-helper", true, true},
+		{"local tool config", "configmap", "/usr/local/etc/team/tool.conf", true, true},
+		{"nested path", "configmap", "/usr/local/share/ca-certificates/sub/cluster-ca.crt", true, true},
+		{"unclean path", "configmap", "/usr/local/share/ca-certificates/./cluster-ca.crt", true, false},
+		{"local prefix lookalike", "configmap", "/usr/locality/tool.conf", true, false},
+		{"local root", "configmap", "/usr/local", true, false},
+		{"local bin directory", "configmap", "/usr/local/bin", true, false},
+		{"Herdr startup executable", "configmap", "/usr/local/bin/herdr-container-entrypoint", true, false},
+		{"Herdr bundled files", "configmap", "/usr/local/share/herdr/startup.sh", true, false},
+		{"ancestor of bundled files", "configmap", "/usr/local/share", true, false},
+		{"other system path", "configmap", "/etc/ssl/certs/cluster-ca.crt", true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			items := testConfigurationItems()
+			items[0].Configuration.Kind = tt.kind
+			items[0].Configuration.Global = tt.global
+			items[0].Mapping.Files[0].Path = tt.path
+			err := validateConfigurationMappings(items)
+			if (err == nil) != tt.valid {
+				t.Fatalf("validation returned %v; wanted valid=%t", err, tt.valid)
+			}
+		})
 	}
 }
 

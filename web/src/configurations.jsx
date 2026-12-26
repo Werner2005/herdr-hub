@@ -75,7 +75,8 @@ function ConfigurationEditor({ item, user, api, action, busy }) {
    {item && <label><Field name="replace_data" type="checkbox" disabled={busy} checked={replace} onChange={e => setReplace(e.target.checked)} caption="Replace all stored values"/></label>}
   {replace && <DataFields rows={rows} onChange={setRows} secret={kind === "secret"} disabled={busy}/>}
    {user.role === "admin" && <label><Field name={`configurations.${name}`} type="checkbox" disabled={busy} checked={global} onChange={e => setGlobal(e.target.checked)} caption="Automatically map to ALL workspaces"/></label>}
-  <h3>{global ? "Global mappings" : "Suggested mappings (optional)"}</h3>
+   <h3>{global ? "Global mappings" : "Suggested mappings (optional)"}</h3>
+   {global && kind === "configmap" && <p className="intro-copy">Global ConfigMaps can also mount files under <code>/usr/local/</code>, except Herdr-managed paths. For a CA certificate, use a <code>.crt</code> file under <code>/usr/local/share/ca-certificates/</code> and run <code>sudo update-ca-certificates</code> from a startup hook.</p>}
    <MappingFields configuration={name} kind={kind} value={mapping} onChange={setMapping} keys={keys} disabled={busy}/>
   {item && !item.ready && <p role="alert">Save again with all values to retry failed provisioning.</p>}
   <button className="primary-button" disabled={busy}>{item ? "Save configuration" : "Create configuration"}</button>

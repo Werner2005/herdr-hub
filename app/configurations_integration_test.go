@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,7 +33,7 @@ func exerciseConfigurations(t *testing.T, a *application, stored map[string]obje
 	pod := func(name string) object {
 		return stored["/apis/apps/v1/namespaces/test/deployments/herdr-"+name]["spec"].(object)["template"].(object)["spec"].(object)
 	}
-	global := `{"name":"cfg-global","kind":"configmap","global":true,"data":{"settings":"global contents"},"mapping":{"files":[{"key":"settings","path":"/home/dev/.config/team/settings"}],"env":[{"key":"settings","name":"TEAM_SETTINGS"}]}}`
+	global := `{"name":"cfg-global","kind":"configmap","global":true,"data":{"settings":"global contents","ca.crt":"test certificate"},"mapping":{"files":[{"key":"settings","path":"/home/dev/.config/team/settings"},{"key":"ca.crt","path":"/usr/local/share/ca-certificates/ca.crt"}],"env":[{"key":"settings","name":"TEAM_SETTINGS"}]}}`
 	expect(owner, "POST", "configurations", global, 403)
 	w := expect(admin, "POST", "configurations", global, 201)
 	if strings.Contains(w.Body.String(), "global contents") {
@@ -48,6 +49,15 @@ func exerciseConfigurations(t *testing.T, a *application, stored map[string]obje
 	expect(admin, "POST", "workspaces", string(newWorkspace), 201)
 	if !podUsesConfiguration(pod("cfg-new"), configurationResource("cfg-global")) {
 		t.Fatal("global did not reach new workspace")
+	}
+	for _, name := range []string{"demo", "cfg-new"} {
+		containers := objects(pod(name)["containers"])
+		mountedCA := slices.ContainsFunc(objects(containers[0]["volumeMounts"]), func(mount object) bool {
+			return mount["mountPath"] == "/usr/local/share/ca-certificates/ca.crt" && mount["readOnly"] == true
+		})
+		if !mountedCA {
+			t.Fatalf("global CA was not mounted read-only in %s", name)
+		}
 	}
 	private := `{"name":"cfg-private","kind":"secret","data":{"token":"secret-DO-NOT-RETURN"}}`
 	expect(owner, "POST", "configurations", `{"name":"cfg-forged","owner":"test-other","kind":"secret","data":{"token":"x"}}`, 403)

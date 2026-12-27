@@ -14,10 +14,13 @@ func TestOvisStartupSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(entrypoint)
-	start, end := strings.Index(text, "herdr-install-node\n"), strings.Index(text, "herdr plugin action invoke devswha.ovis.start\n")
+	start, end := strings.Index(text, "herdr-install-node\n"), strings.LastIndex(text, "\nfor _ in ")
 	initEnd := strings.Index(text, "herdr-init-home\n")
 	if start < 0 || end < start || initEnd < 0 {
 		t.Fatal("startup blocks missing")
+	}
+	if strings.Contains(text, "herdr plugin action invoke devswha.ovis.start") {
+		t.Fatal("entrypoint starts Ovis a second time instead of using the plugin startup hook")
 	}
 	for _, scenario := range []string{"fresh", "legacy", "ovis", "both", "ovis-token", "token-precedence"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -78,7 +81,7 @@ touch "$HOME/migrated"
 echo legacy-installer-ran
 `)
 			paths := strings.NewReplacer("/usr/local/share/herdr/", home+"/", "/home/dev/workspace", home+"/workspace")
-			script := text[:initEnd] + paths.Replace(text[start:end]) + "printf '%s\\n' \"$OVIS_TOKEN\" \"$OVIS_STATE_DIR\"\n"
+			script := text[:initEnd] + paths.Replace(text[start:end]) + "\nprintf '%s\\n' \"$OVIS_TOKEN\" \"$OVIS_STATE_DIR\"\n"
 			cmd := exec.Command("bash", "-c", script)
 			// A clean environment also checks the legacy token alias used by Hub.
 			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + home, "PLUGINS=" + plugins, "HOST=0.0.0.0", "PORT=7317", "HERDR_WEB_TOKEN=test-token"}

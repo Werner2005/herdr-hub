@@ -8,7 +8,7 @@ const signature = "export function runCommand(cwd: string, argv: string[], signa
 plugin({
   name: "herdr-ovis-slow-storage",
   setup(build) {
-    build.onLoad({ filter: /\/server\/updater\.ts$/ }, async ({ path }) => {
+    build.onLoad({ filter: /\/(?:server|apps\/host\/services\/updates)\/updater\.ts$/ }, async ({ path }) => {
       const source = await readFile(path, "utf8");
       if (source.split(signature).length !== 2) {
         throw new Error("Ovis updater changed: review the Herdr slow-storage timeout compatibility hook before updating.");

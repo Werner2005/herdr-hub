@@ -1,18 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const directories: string[] = [];
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-function fixture(source?: string) {
+function fixture(source?: string, updaterPath = "server/updater.ts") {
   const directory = mkdtempSync(join(tmpdir(), "ovis-preload-"));
   directories.push(directory);
-  mkdirSync(join(directory, "server"));
-  const file = join(directory, "server/updater.ts");
+  const file = join(directory, updaterPath);
+  mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, source ?? `const KILL_GRACE_MS = 2_000;
 export function runCommand(cwd: string, argv: string[], signal?: AbortSignal, timeout = 30_000, grace = KILL_GRACE_MS): Promise<string> {
   return Promise.resolve(String(timeout));
@@ -45,8 +45,9 @@ test("extends only Git timeouts, never shortens explicit longer bounds, and leav
   expect(readFileSync(file, "utf8")).toBe(before);
 });
 
-test("the hook is inherited by new release supervisors without a source patch", () => {
-  const result = run(fixture(), 'console.log(await runCommand(".", ["git", "fetch"]));', true);
+test("the hook follows the current Ovis updater layout and is inherited by release supervisors", () => {
+  const file = fixture(undefined, "apps/host/services/updates/updater.ts");
+  const result = run(file, 'console.log(await runCommand(".", ["git", "fetch"]));', true);
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString().trim()).toBe("600000");
 });

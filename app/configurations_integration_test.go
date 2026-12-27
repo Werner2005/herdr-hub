@@ -81,7 +81,27 @@ func exerciseConfigurations(t *testing.T, a *application, stored map[string]obje
 		t.Fatal("bearer creation failed", bearerResponse.Body.String())
 	}
 	expect(admin, "DELETE", "configurations/cfg-bearer", "", 204)
+	expect(owner, "POST", "configurations", `{"name":"cfg-edit","kind":"configmap","data":{"settings":"before","other":"keep"}}`, 201)
+	editPath := "/api/v1/namespaces/test/configmaps/herdr-config-cfg-edit"
+	stored[editPath]["metadata"].(object)["resourceVersion"] = "1"
+	stored[editPath]["binaryData"] = object{"binary": "AA=="}
+	expect(other, "GET", "configurations/cfg-edit", "", 404)
+	values := expect(owner, "GET", "configurations/cfg-edit", "", 200)
+	if !strings.Contains(values.Body.String(), `"settings":"before"`) || !strings.Contains(values.Body.String(), `"resource_version":"1"`) || strings.Contains(values.Body.String(), "binary") {
+		t.Fatal("unexpected editable ConfigMap values", values.Body.String())
+	}
+	edit := `{"resource_version":"1","data":{"settings":"after","other":"keep"}}`
+	expect(owner, "PUT", "configurations/cfg-edit", edit, 200)
+	saved := stored[editPath]
+	if saved["data"].(object)["settings"] != "after" || saved["data"].(object)["other"] != "keep" || saved["binaryData"].(object)["binary"] != "AA==" {
+		t.Fatal("versioned edit did not preserve unrelated data")
+	}
+	saved["metadata"].(object)["resourceVersion"] = "2"
+	expect(owner, "PUT", "configurations/cfg-edit", edit, 409)
+	expect(owner, "DELETE", "configurations/cfg-edit", "", 204)
 	expect(owner, "POST", "configurations", private, 201)
+	expect(owner, "GET", "configurations/cfg-private", "", 404)
+	expect(admin, "GET", "configurations/cfg-private", "", 404)
 	expect(other, "POST", "configurations", private, 409)
 	expect(other, "PUT", "configurations/cfg-private", private, 404)
 	expect(other, "DELETE", "configurations/cfg-private", "", 404)

@@ -124,3 +124,10 @@ form:has(.field-error) > .form-error { display: none; }
   .entry-toggle { margin-left: auto; }
   .primary-button, .secondary-button { max-width: 100%; overflow-wrap: anywhere; }
 }
+.pod-log-output {
+ max-height: 55vh;
+ overflow: auto;
+ padding: 1rem;
+ white-space: pre-wrap;
+ overflow-wrap: anywhere;
+}

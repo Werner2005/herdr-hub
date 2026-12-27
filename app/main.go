@@ -31,11 +31,13 @@ type application struct {
 	insecureCookies bool
 	trustedProxies  []*net.IPNet
 	auditLogger     *log.Logger
-	childSessions   childSessionLimiter
+	childSessions   podIOLimiter
+	diagnosticReads podIOLimiter
 }
 
 type workspace struct {
 	Usage                  *workspaceUsage         `json:"usage"`
+	RestartCount           *int32                  `json:"restart_count"`
 	Resources              workspaceResources      `json:"resources"`
 	Owner                  string                  `json:"owner"`
 	StorageSize            string                  `json:"storage_size"`
@@ -168,12 +170,21 @@ func (a *application) api(w http.ResponseWriter, r *http.Request) {
 	w = recorder
 	var u identity
 	loginHandled := false
+	p := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/"), "/")
+	parts := strings.Split(p, "/")
+	logRead := r.Method == "GET" && len(parts) == 3 && parts[0] == "workspaces" && parts[2] == "logs" && validName(parts[1])
+	valueRead := r.Method == "GET" && len(parts) == 2 && parts[0] == "configurations" && validName(parts[1])
+	sensitiveRead := logRead || valueRead || strings.HasSuffix(p, "/token")
 	defer func() {
-		if !loginHandled && (r.Method != "GET" || recorder.status >= 400 || strings.HasSuffix(r.URL.Path, "/token")) {
+		if !loginHandled && (r.Method != "GET" || recorder.status >= 400 || sensitiveRead) {
 			a.audit(r, u, recorder.status)
 		}
 	}()
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	timeout := 90 * time.Second
+	if logRead || valueRead {
+		timeout = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	r = r.WithContext(ctx)
 	w.Header().Set("Cache-Control", "no-store")
@@ -210,6 +221,15 @@ func (a *application) api(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, "Hub access token required")
 		return
 	}
+	if logRead || valueRead {
+		if !a.diagnosticReads.acquire() {
+			writeError(w, 429, "too many concurrent log or ConfigMap reads")
+			return
+		}
+		defer func() { <-a.diagnosticReads.slots }()
+		// A slow client must not keep the mutation lock held indefinitely.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(7 * time.Second))
+	}
 	// Serialize mutations in this single-replica provisioner. Database uniqueness
 	// also prevents two workspaces from claiming the same SSH listener.
 	if r.Method != "GET" || strings.HasSuffix(r.URL.Path, "/token") {
@@ -217,9 +237,8 @@ func (a *application) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Sensitive token reads also serialize with transfers to avoid an old owner
-	// obtaining the newly rotated credential after a concurrent reassignment.
-	if r.Method != "GET" || strings.HasSuffix(r.URL.Path, "/token") {
+	// Serialize sensitive reads with ownership transfers.
+	if r.Method != "GET" || sensitiveRead {
 		if err := a.mu.lock(ctx); err != nil {
 			writeError(w, 503, "request expired waiting for another operation")
 			return
@@ -233,7 +252,6 @@ func (a *application) api(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	r = r.WithContext(context.WithValue(r.Context(), identityKey{}, u))
-	p := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/"), "/")
 	if p == "me" && r.Method == "GET" {
 		writeJSON(w, 200, u)
 		return
@@ -249,7 +267,6 @@ func (a *application) api(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
-	parts := strings.Split(p, "/")
 	if len(parts) == 3 && parts[0] == "workspaces" && validName(parts[1]) && (parts[2] == "workload-access" || parts[2] == "workload-token") {
 		a.childAccessAPI(w, r, parts[1], parts[2])
 		return
@@ -316,6 +333,10 @@ func (a *application) api(w http.ResponseWriter, r *http.Request) {
 	if len(parts) >= 2 && parts[0] == "workspaces" && validName(parts[1]) {
 		if len(parts) == 3 && parts[2] == "owner" && r.Method == "PATCH" {
 			a.assignOwner(w, r, parts[1])
+			return
+		}
+		if logRead {
+			a.workspaceLogs(w, r, parts[1])
 			return
 		}
 		if u.Role != "admin" {
@@ -651,9 +672,10 @@ func (a *application) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(active) > 0 {
-		usage := a.kube.workspaceUsage(r.Context(), active)
+		usage, restarts := a.kube.workspaceUsage(r.Context(), active)
 		for i := range result {
 			result[i].Usage = usage[result[i].Name]
+			result[i].RestartCount = restarts[result[i].Name]
 		}
 	}
 	writeJSON(w, 200, result)

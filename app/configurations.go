@@ -288,19 +288,29 @@ func (a *application) configurationsAPI(w http.ResponseWriter, r *http.Request, 
 		w.WriteHeader(204)
 		return
 	}
+	if existing != nil && existing.Kind == "configmap" && r.Method == "GET" {
+		a.readConfigMapValues(w, r, *existing)
+		return
+	}
 	if !(len(parts) == 1 && r.Method == "POST") && !(existing != nil && r.Method == "PUT") {
 		writeError(w, 404, "endpoint not found")
 		return
 	}
 	var input struct {
-		Name    string               `json:"name"`
-		Owner   string               `json:"owner"`
-		Kind    string               `json:"kind"`
-		Global  bool                 `json:"global"`
-		Mapping configurationMapping `json:"mapping"`
-		Data    map[string]string    `json:"data"`
+		Name            string               `json:"name"`
+		Owner           string               `json:"owner"`
+		Kind            string               `json:"kind"`
+		Global          bool                 `json:"global"`
+		Mapping         configurationMapping `json:"mapping"`
+		Data            map[string]string    `json:"data"`
+		ResourceVersion string               `json:"resource_version"`
 	}
 	if !decodeShared(w, r, &input) {
+		return
+	}
+	editValues := input.ResourceVersion != ""
+	if editValues && (existing == nil || existing.Kind != "configmap" || input.Data == nil) {
+		writeError(w, 400, "versioned edits require an existing ConfigMap and its values")
 		return
 	}
 	c := configuration{Name: input.Name, Owner: u.Username, Kind: input.Kind, Global: input.Global, Mapping: input.Mapping, Ready: true, Keys: []string{}}
@@ -308,6 +318,9 @@ func (a *application) configurationsAPI(w http.ResponseWriter, r *http.Request, 
 		c.Owner = input.Owner
 	}
 	if existing != nil {
+		if editValues {
+			c.Global, c.Mapping = existing.Global, existing.Mapping
+		}
 		if !existing.Ready && input.Data == nil {
 			writeFieldError(w, 400, "replace_data", "Replace all stored values to retry an incomplete configuration save.")
 			return
@@ -407,20 +420,31 @@ func (a *application) configurationsAPI(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	c.Version = hex.EncodeToString(version)
-	// Reserve ownership before contacting Kubernetes. Failed saves remain visible
-	// and unready; PUT with the same data repairs them without leaking values to DB.
-	_, err = a.db.Exec(r.Context(), `INSERT INTO configurations(name,owner,kind,global,mapping,keys,version,ready) VALUES($1,$2,$3,$4,$5,$6,$7,false) ON CONFLICT(name) DO UPDATE SET global=$4,mapping=$5,keys=$6,version=$7,ready=false`, c.Name, c.Owner, c.Kind, c.Global, c.Mapping, c.Keys, c.Version)
-	if err != nil {
-		writeError(w, 500, "could not save configuration metadata")
-		return
-	}
-	if err = a.kube.saveConfiguration(r.Context(), c, input.Data); err != nil {
-		writeError(w, 502, "configuration reserved; retry with PUT and the same data: "+err.Error())
-		return
-	}
-	if _, err = a.db.Exec(r.Context(), `UPDATE configurations SET ready=true WHERE name=$1`, c.Name); err != nil {
-		writeError(w, 500, "configuration saved; retry metadata update")
-		return
+	if editValues {
+		if err = a.saveConfigMapValues(r.Context(), *existing, c, input.Data, input.ResourceVersion); err != nil {
+			if errors.Is(err, errConfigMapChanged) {
+				writeError(w, 409, "ConfigMap changed. Reopen the editor to load its latest values.")
+			} else {
+				writeError(w, 502, "could not confirm the save; reopen the ConfigMap editor to check the stored values")
+			}
+			return
+		}
+	} else {
+		// Reserve ownership before contacting Kubernetes. Failed saves remain
+		// visible and unready so the same PUT can repair them.
+		_, err = a.db.Exec(r.Context(), `INSERT INTO configurations(name,owner,kind,global,mapping,keys,version,ready) VALUES($1,$2,$3,$4,$5,$6,$7,false) ON CONFLICT(name) DO UPDATE SET global=$4,mapping=$5,keys=$6,version=$7,ready=false`, c.Name, c.Owner, c.Kind, c.Global, c.Mapping, c.Keys, c.Version)
+		if err != nil {
+			writeError(w, 500, "could not save configuration metadata")
+			return
+		}
+		if err = a.kube.saveConfiguration(r.Context(), c, input.Data, ""); err != nil {
+			writeError(w, 502, "configuration reserved; retry with PUT and the same data: "+err.Error())
+			return
+		}
+		if _, err = a.db.Exec(r.Context(), `UPDATE configurations SET ready=true WHERE name=$1`, c.Name); err != nil {
+			writeError(w, 500, "configuration saved; retry metadata update")
+			return
+		}
 	}
 	if err = a.reconcileConfigurationsLocked(r.Context()); err != nil {
 		writeError(w, 502, "configuration saved; workspace rollout needs retry: "+err.Error())
@@ -466,10 +490,59 @@ func (a *application) validateConfigurationWorkspaces(ctx context.Context, catal
 	_, err = resolveConfigurationCatalog(catalog, "", nil)
 	return err
 }
-func (k *kubernetes) saveConfiguration(ctx context.Context, c configuration, data map[string]string) error {
+func ownedConfigurationResource(obj object, name string) bool {
+	meta, _ := obj["metadata"].(object)
+	labels, _ := meta["labels"].(object)
+	return meta["deletionTimestamp"] == nil && labels["app.kubernetes.io/managed-by"] == "herdr-hub" && labels["herdr-hub/configuration"] == name
+}
+
+var errConfigMapChanged = errors.New("ConfigMap changed")
+
+func (a *application) readConfigMapValues(w http.ResponseWriter, r *http.Request, c configuration) {
+	obj, status, err := a.kube.call(r.Context(), "GET", "configmaps", configurationResource(c.Name), nil)
+	if status == 404 {
+		writeError(w, 404, "stored ConfigMap missing")
+		return
+	}
+	meta, _ := obj["metadata"].(object)
+	version, _ := meta["resourceVersion"].(string)
+	if err != nil || version == "" || !ownedConfigurationResource(obj, c.Name) {
+		writeError(w, 502, "stored ConfigMap unavailable")
+		return
+	}
+	values, _ := obj["data"].(object)
+	if values == nil {
+		values = object{}
+	}
+	writeJSON(w, 200, object{"data": values, "resource_version": version})
+}
+
+func (a *application) saveConfigMapValues(ctx context.Context, existing, c configuration, data map[string]string, version string) error {
+	// As with other configuration saves, leave the catalog unready if the write
+	// outcome is uncertain. Reopening the editor reads actual Kubernetes data.
+	if _, err := a.db.Exec(ctx, `UPDATE configurations SET keys=$2,version=$3,ready=false WHERE name=$1`, c.Name, c.Keys, c.Version); err != nil {
+		return err
+	}
+	if err := a.kube.saveConfiguration(ctx, c, data, version); err != nil {
+		if errors.Is(err, errConfigMapChanged) {
+			// A failed precondition guarantees that Kubernetes was not changed.
+			if _, restoreErr := a.db.Exec(ctx, `UPDATE configurations SET keys=$2,version=$3,ready=$4 WHERE name=$1`, existing.Name, existing.Keys, existing.Version, existing.Ready); restoreErr != nil {
+				return restoreErr
+			}
+		}
+		return err
+	}
+	_, err := a.db.Exec(ctx, `UPDATE configurations SET ready=true WHERE name=$1`, c.Name)
+	return err
+}
+
+func (k *kubernetes) saveConfiguration(ctx context.Context, c configuration, data map[string]string, version string) error {
 	kind, name := configurationKind(c.Kind), configurationResource(c.Name)
 	for attempt := 0; attempt < 5; attempt++ {
 		obj, status, err := k.call(ctx, "GET", kind, name, nil)
+		if version != "" && version != "0" && status == 404 {
+			return errConfigMapChanged
+		}
 		if status == 404 {
 			if data == nil {
 				return fmt.Errorf("resource missing; provide data to recreate it")
@@ -484,9 +557,11 @@ func (k *kubernetes) saveConfiguration(ctx context.Context, c configuration, dat
 				return err
 			}
 			meta, _ := obj["metadata"].(object)
-			labels, _ := meta["labels"].(object)
-			if meta["deletionTimestamp"] != nil || labels["app.kubernetes.io/managed-by"] != "herdr-hub" || labels["herdr-hub/configuration"] != c.Name {
+			if !ownedConfigurationResource(obj, c.Name) {
 				return fmt.Errorf("configuration resource is deleting or unmanaged")
+			}
+			if version == "0" || (version != "" && meta["resourceVersion"] != version) {
+				return errConfigMapChanged
 			}
 		}
 		if data != nil {
@@ -498,7 +573,9 @@ func (k *kubernetes) saveConfiguration(ctx context.Context, c configuration, dat
 				values[key] = value
 			}
 			obj["data"] = values
-			delete(obj, "binaryData")
+			if version == "" {
+				delete(obj, "binaryData")
+			}
 			delete(obj, "stringData")
 		}
 		values, _ := obj["data"].(object)
@@ -514,6 +591,9 @@ func (k *kubernetes) saveConfiguration(ctx context.Context, c configuration, dat
 		}
 		_, status, err = k.call(ctx, method, kind, target, obj)
 		if status == 409 {
+			if version != "" {
+				return errConfigMapChanged
+			}
 			continue
 		}
 		return err

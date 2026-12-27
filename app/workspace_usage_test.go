@@ -63,7 +63,7 @@ func TestWorkspaceUsageAPI(t *testing.T) {
 	for _, scenario := range []string{"available", "metrics-failure", "pods-failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			pod := func(name, workspace, manager, phase string) object {
-				return object{"metadata": object{"name": name, "labels": object{"herdr-hub/workspace": workspace, "app.kubernetes.io/managed-by": manager}}, "status": object{"phase": phase}}
+				return object{"metadata": object{"name": name, "labels": object{"herdr-hub/workspace": workspace, "app.kubernetes.io/managed-by": manager}}, "status": object{"phase": phase, "containerStatuses": []object{{"name": "herdr", "restartCount": 2}}}}
 			}
 			metricsCalls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +101,10 @@ func TestWorkspaceUsageAPI(t *testing.T) {
 				t.Fatal(err)
 			}
 			k := &kubernetes{namespace: "test", base: server.URL, client: server.Client(), tokenFile: tokenFile}
-			usage := k.workspaceUsage(context.Background(), []string{"demo"})
+			usage, restarts := k.workspaceUsage(context.Background(), []string{"demo"})
+			if scenario != "pods-failure" && (len(restarts) != 1 || restarts["demo"] == nil || *restarts["demo"] != 2) {
+				t.Fatalf("restart count should be available without metrics: %+v", restarts)
+			}
 			if scenario == "available" {
 				if len(usage) != 1 || usage["demo"] == nil || usage["demo"].CPUMillicores != 100 || usage["demo"].MemoryBytes != 1048576 {
 					t.Fatalf("ownership filtering failed: %+v", usage)

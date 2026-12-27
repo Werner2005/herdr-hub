@@ -13,11 +13,13 @@ rules:
     resources: ["pods"]
     verbs: ["get", "create", "delete"]
   - apiGroups: [""]
-    resources: ["pods/log"]
-    verbs: ["get"]
-  - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["get", "create"]
+  {{- end }}
+  {{- if or .Values.workloads.enabled .Values.workspaces.logsEnabled }}
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
   {{- end }}
   - apiGroups: ["metrics.k8s.io"]
     resources: ["pods"]

@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ExpandableEntry } from "./expandable-entry.jsx";
 import { privateConfigurations, initialConfigurationMapping } from "./configuration-selection.js";
 import { Field, Form } from "./form.jsx";
+import { Modal } from "./modal.jsx";
 
 const emptyMapping = configuration => ({ configuration, files: [], env: [] });
 
@@ -46,41 +47,84 @@ function DataFields({ rows, onChange, secret, disabled }) {
  </section>;
 }
 
+function configurationData(rows) {
+ const keys = new Set();
+ const encoder = new TextEncoder();
+ let bytes = 0;
+ for (const [index, row] of rows.entries()) {
+  if (keys.has(row.key)) throw Object.assign(new Error("This key is already used above. Choose a unique key."), { field: `duplicate_key.${index}` });
+  keys.add(row.key);
+  bytes += encoder.encode(row.key).length + encoder.encode(row.value).length;
+  if (bytes > 48000) throw Object.assign(new Error("These keys and values exceed 48,000 bytes in total. Shorten this value or reduce the other entries."), { field: `values.${index}` });
+ }
+ return Object.fromEntries(rows.map(row => [row.key, row.value]));
+}
+
+function ConfigMapValuesDialog({ item, api, action, busy, onClose }) {
+ const [version, setVersion] = useState("");
+ const [rows, setRows] = useState([]);
+ const [error, setError] = useState(null);
+ const endpoint = `configurations/${item.name}`;
+ useEffect(() => {
+  const controller = new AbortController();
+  api(endpoint, "GET", undefined, controller.signal).then(result => {
+   if (controller.signal.aborted) return;
+   const entries = Object.entries(result.data);
+   setRows(entries.length ? entries.map(([key, value]) => ({ key, value })) : [{ key: "", value: "" }]);
+   setVersion(result.resource_version);
+  }).catch(e => {
+   if (!controller.signal.aborted) setError(e);
+  });
+  return () => controller.abort();
+ }, [api, endpoint]);
+
+ return <Modal title={`${item.name}: edit stored values`} busy={busy} onClose={onClose}>
+  {version ? <Form action={action} busy={busy} onSubmit={async () => {
+   await api(endpoint, "PUT", { data: configurationData(rows), resource_version: version });
+   onClose();
+  }}>
+   {version === "0" && <p role="status">Enter all values to recreate the missing ConfigMap. Its old values are unavailable.</p>}
+   <DataFields rows={rows} onChange={setRows} disabled={busy}/>
+   <p className="intro-copy">Saving changes restarts workspaces that use this ConfigMap.</p>
+   <button className="primary-button" disabled={busy}>Save values</button>
+  </Form> : error ? <>
+   <p className="error-banner" role="alert">{error.message}</p>
+   {error.status === 404 && <button type="button" className="secondary-button" disabled={busy} onClick={() => {
+    setRows(item.keys.length ? item.keys.map(key => ({ key, value: "" })) : [{ key: "", value: "" }]);
+    setVersion("0");
+   }}>Recreate ConfigMap</button>}
+  </> : <p role="status">Loading stored values…</p>}
+ </Modal>;
+}
+
 function ConfigurationEditor({ item, user, api, action, busy }) {
  const [name, setName] = useState(item?.name || ""), [kind, setKind] = useState(item?.kind || "configmap");
  const [global, setGlobal] = useState(item?.global || false), [mapping, setMapping] = useState(item?.mapping || emptyMapping(""));
- const [replace, setReplace] = useState(!item), [rows, setRows] = useState(item ? item.keys.map(key => ({ key, value: "" })) : [{ key: "config.json", value: "" }]);
- async function submit() {
-  let data;
-  if (replace) {
-   const keys = new Set();
-   const encoder = new TextEncoder();
-   let bytes = 0;
-   for (const [index, row] of rows.entries()) {
-    if (keys.has(row.key)) throw Object.assign(new Error("This key is already used above. Choose a unique key."), { field: `duplicate_key.${index}` });
-    keys.add(row.key);
-    bytes += encoder.encode(row.key).length + encoder.encode(row.value).length;
-    if (bytes > 48000) throw Object.assign(new Error("These keys and values exceed 48,000 bytes in total. Shorten this value or reduce the other entries."), { field: `values.${index}` });
-    }
-   data = Object.fromEntries(rows.map(row => [row.key, row.value]));
-  }
+  const [replace, setReplace] = useState(!item), [rows, setRows] = useState(item ? item.keys.map(key => ({ key, value: "" })) : [{ key: "config.json", value: "" }]);
+  const [valuesOpen, setValuesOpen] = useState(false);
+  async function submit() {
+   const data = replace ? configurationData(rows) : undefined;
   await api(item ? `configurations/${item.name}` : "configurations", item ? "PUT" : "POST", { name, kind, global, mapping: { ...mapping, configuration: name }, ...(replace ? { data } : {}) });
   const savedKeys = item ? (replace ? Object.keys(data) : item.keys) : ["config.json"];
   setRows(savedKeys.map(key => ({ key, value: "" })));
   if (!item) { setName(""); setMapping(emptyMapping("")); setGlobal(false); } else setReplace(false);
  }
  const keys = replace ? [...new Set(rows.map(row => row.key).filter(Boolean))] : item.keys;
- return <Form action={action} busy={busy} onSubmit={submit}>
+  return <><Form action={action} busy={busy} onSubmit={submit}>
    {!item && <><label>Name<Field name="name" required pattern="[a-z]([a-z0-9\-]*[a-z0-9])?" title="Start with a lowercase letter. Use lowercase letters, digits or internal hyphens." maxLength={40} disabled={busy} value={name} onChange={e => setName(e.target.value)}/></label><label>Type<Field as="select" name="kind" disabled={busy} value={kind} onChange={e => { setKind(e.target.value); setRows([{ key: "config.json", value: "" }]); }}><option value="configmap">ConfigMap</option><option value="secret">Secret</option></Field></label></>}
-   {item && <label><Field name="replace_data" type="checkbox" disabled={busy} checked={replace} onChange={e => setReplace(e.target.checked)} caption="Replace all stored values"/></label>}
+    {item && (kind === "configmap"
+     ? <button type="button" className="secondary-button" aria-haspopup="dialog" disabled={busy} onClick={() => setValuesOpen(true)}>Edit stored values</button>
+     : <label><Field name="replace_data" type="checkbox" disabled={busy} checked={replace} onChange={e => setReplace(e.target.checked)} caption="Replace all stored values"/></label>)}
   {replace && <DataFields rows={rows} onChange={setRows} secret={kind === "secret"} disabled={busy}/>}
    {user.role === "admin" && <label><Field name={`configurations.${name}`} type="checkbox" disabled={busy} checked={global} onChange={e => setGlobal(e.target.checked)} caption="Automatically map to ALL workspaces"/></label>}
    <h3>{global ? "Global mappings" : "Suggested mappings (optional)"}</h3>
    {global && kind === "configmap" && <p className="intro-copy">Global ConfigMaps can also mount files under <code>/usr/local/</code>, except Herdr-managed paths. For a CA certificate, use a <code>.crt</code> file under <code>/usr/local/share/ca-certificates/</code> and run <code>sudo update-ca-certificates</code> from a startup hook.</p>}
    <MappingFields configuration={name} kind={kind} value={mapping} onChange={setMapping} keys={keys} disabled={busy}/>
-  {item && !item.ready && <p role="alert">Save again with all values to retry failed provisioning.</p>}
-  <button className="primary-button" disabled={busy}>{item ? "Save configuration" : "Create configuration"}</button>
- </Form>;
+   {item && !item.ready && <p role="alert">{kind === "configmap" ? "Open Edit stored values to repair this ConfigMap." : "Save again with all values to retry failed provisioning."}</p>}
+   <button className="primary-button" disabled={busy || (item && !item.ready && !replace)}>{item ? "Save configuration" : "Create configuration"}</button>
+  </Form>
+  {valuesOpen && <ConfigMapValuesDialog item={item} api={api} action={action} busy={busy} onClose={() => setValuesOpen(false)}/>}
+  </>;
 }
 
 function MappingSummary({ mapping }) {

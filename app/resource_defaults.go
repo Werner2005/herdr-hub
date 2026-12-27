@@ -152,5 +152,5 @@ func (a *application) config(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, "could not load security limits")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"domain": a.kube.domain, "ssh_host": a.kube.sshHost, "storage_size": a.kube.storageSize, "storage_class": a.kube.storageClass, "resource_defaults": defaults, "security_limits": limits})
+	writeJSON(w, 200, map[string]any{"domain": a.kube.domain, "ssh_host": a.kube.sshHost, "storage_size": a.kube.storageSize, "storage_class": a.kube.storageClass, "resource_defaults": defaults, "security_limits": limits, "workspace_logs_enabled": workspaceLogsEnabled()})
 }

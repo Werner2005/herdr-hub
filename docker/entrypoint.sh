@@ -134,8 +134,9 @@ if ! herdr plugin list | grep -F 'devswha.ovis ' >/dev/null; then
     sh /usr/local/share/herdr/ovis-install.sh --no-service </dev/null
 fi
 
-herdr plugin action invoke devswha.ovis.start
-
+# Installed Ovis starts through Herdr's startup hook. The fresh installer
+# starts a new plugin itself. A second start can race the saved-release
+# handover and make Ovis fall back to the older checkout.
 for _ in $(seq 1 120); do
   if curl --fail --silent "http://127.0.0.1:${PORT}/api/health" >/dev/null; then
     break

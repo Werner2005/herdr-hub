@@ -36,33 +36,38 @@ of the Hub Gateway HTTPRoute. Set `workloads.hubURL` to override it or when
 using an external route. Helm changes roll out to existing deployments;
 disabling the feature removes the variable.
 
-Through the normal authenticated Hub API:
+In the Hub dashboard, expand a workspace and open **Workload access**. Owners
+can enable or disable access; administrators can set the workspace's maximum
+workloads, CPU, memory, storage and volumes there. Owners cannot raise those
+limits. The defaults are 5 workloads, 2 CPU cores, 4 GiB memory, 20 GiB storage
+and 10 volumes per workspace.
 
-1. `PUT /api/workspaces/NAME/workload-access` (admin only):
-   ```json
-   {"enabled":true,"max_workloads":5,"cpu":"2","memory":"4Gi","storage_gi":20,"max_volumes":10}
-   ```
-2. `POST /api/workspaces/NAME/workload-token` (owner or admin). Store the returned
-   `token` in a regular mode-0600 file inside the workspace. It expires after
-   24 hours and replaces any previous credential. No automatic Secret injection
-   into an existing workspace is performed.
-3. Set `HERDR_HUB_TOKEN_FILE` to that private file. For shells outside the
-   managed workspace, also set `HERDR_HUB_URL` to the Hub's HTTPS origin.
-   The gateway must present a trusted certificate. The CNI must
-   match the post-DNAT gateway pods; outside-cluster proxies may need an explicit
-   administrator-managed egress rule. The gateway allowance is L3/L4: it permits
-   all hostnames on that gateway's port 443, not just the Hub hostname.
-   For a private CA, install its certificate in the workspace trust store; do not
-   disable certificate verification.
+The controller mounts the workload credential at `/run/herdr-hub/workload/token`
+and sets `HERDR_HUB_TOKEN_FILE`. No token needs to be copied into the workspace
+or entered in the dashboard. The credential is for this workspace's
+`/api/workload/v1` operations only. The controller revokes it on opt-out or
+workspace shutdown and issues a new one on the next deployment if still
+enabled. Ownership transfer removes the previous access setting and budget.
+Taking over an existing manually configured workspace through the dashboard
+revokes its manual token.
 
-`DELETE .../workload-token` revokes access. Disabling the budget revokes its token
-and pauses pending launches, but does not kill running children or delete data.
-Cleanup and expiry reconciliation continue. Remove all children and child volumes
-before disabling the Helm feature, transferring, deleting, stopping or rotating
-the parent's credentials. These parent operations refuse retained child resources.
-Ownership transfer revokes scoped credentials and removes the old budget.
-To manually clean up after disabling a budget, an administrator must re-enable it
-and issue a new scoped credential.
+The gateway must present a trusted certificate. The CNI must match the
+post-DNAT gateway pods; outside-cluster proxies may need an explicit
+administrator-managed egress rule. The gateway allowance is L3/L4: it permits
+all hostnames on that gateway's port 443, not just the Hub hostname. Install a
+private issuer's CA in the workspace trust store where applicable.
+
+Disabling access pauses pending launches, but does not kill running children or
+delete data. Cleanup and expiry reconciliation continue. Re-enable access to
+remove resources through the CLI if needed. Remove all children and child
+volumes before disabling the Helm feature, transferring, deleting, stopping or
+rotating the parent's credentials.
+
+Existing API clients can keep managing manual credentials through
+`/api/workspaces/NAME/workload-access` (admin budget) and
+`/api/workspaces/NAME/workload-token` (owner/admin issue or revoke). Manual
+credentials expire after 24 hours, use a regular mode-0600 file and are only
+available before opting into controller-managed access.
 
 With access configured:
 

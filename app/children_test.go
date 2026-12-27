@@ -83,6 +83,23 @@ func (f *childFakeKube) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.stored[key] = obj
 		writeJSON(w, 201, obj)
+	case "PUT":
+		previous := f.stored[r.URL.Path]
+		if previous == nil {
+			writeError(w, 404, "not found")
+			return
+		}
+		var obj object
+		if json.NewDecoder(r.Body).Decode(&obj) != nil {
+			writeError(w, 400, "invalid object")
+			return
+		}
+		if obj["metadata"].(object)["resourceVersion"] != previous["metadata"].(object)["resourceVersion"] {
+			writeError(w, 409, "resource changed")
+			return
+		}
+		f.stored[r.URL.Path] = obj
+		writeJSON(w, 200, obj)
 	case "DELETE":
 		obj := f.stored[r.URL.Path]
 		if obj == nil {
@@ -445,6 +462,88 @@ func TestChildWorkloadLifecycle(t *testing.T) {
 	disabled := mint(parent)
 	request("PUT", control(parent, "workload-access"), strings.Replace(budget, `"enabled":true`, `"enabled":false`, 1), a.token, 200)
 	request("GET", workload.APIPrefix+"/workloads", "", disabled, 401)
+
+	t.Run("managed workspace credential", func(t *testing.T) {
+		k.workspaceHubURL = "https://hub.example.com"
+		settingsPath := control(parent, "workload-settings")
+		ownerRequest := func(method, path, body string, status int) workloadSettings {
+			t.Helper()
+			r := httptest.NewRequest(method, path, strings.NewReader(body))
+			r.AddCookie(a.sessionCookie(session, 3600))
+			w := httptest.NewRecorder()
+			a.api(w, r)
+			if w.Code != status {
+				t.Fatalf("%s %s: %d want %d: %s", method, path, w.Code, status, w.Body.String())
+			}
+			var settings workloadSettings
+			if status == http.StatusOK && json.Unmarshal(w.Body.Bytes(), &settings) != nil {
+				t.Fatal("invalid workload settings response")
+			}
+			return settings
+		}
+		limits := `{"limits":{"max_workloads":1,"cpu":"500m","memory":"512Mi","storage_gi":1,"max_volumes":1}}`
+		ownerRequest("PUT", settingsPath, limits, 403)
+		ownerRequest("PUT", control(other, "workload-settings"), `{"enabled":true}`, 404)
+		request("PUT", settingsPath, limits, a.token, 200)
+		if got := ownerRequest("PUT", settingsPath, `{"enabled":true}`, 200); !got.Available || !got.Managed || !got.Budget.Enabled || got.CredentialReady || got.Budget.MaxWorkloads != 1 {
+			t.Fatal("owner opt-in did not keep admin limits and await the runtime Secret")
+		}
+		secretPath := k.endpoint("secrets", resourceName(parent))[len(k.base):]
+		fake.mu.Lock()
+		if fake.stored[secretPath] != nil {
+			fake.mu.Unlock()
+			t.Fatal("credential controller recreated a missing runtime Secret")
+		}
+		secret := k.resources(workspace{Name: parent}, "test-web-token")[0]
+		secret["metadata"].(object)["resourceVersion"] = "7"
+		fake.stored[secretPath] = secret
+		fake.mu.Unlock()
+		seed := secret["data"].(object)
+		credential := func() string {
+			t.Helper()
+			fake.mu.Lock()
+			data := fake.stored[secretPath]["data"].(object)
+			encoded, _ := data[workspaceWorkloadTokenKey].(string)
+			if data["authorized_keys"] != seed["authorized_keys"] || data["token"] != seed["token"] {
+				t.Error("controller changed existing workspace credentials")
+			}
+			fake.mu.Unlock()
+			raw, err := base64.StdEncoding.DecodeString(encoded)
+			if err != nil {
+				t.Fatal("invalid Secret encoding")
+			}
+			return string(raw)
+		}
+		if err := a.reconcileWorkspaceWorkloadTokens(ctx); err != nil {
+			t.Fatal(err)
+		}
+		managedToken := credential()
+		if !validChildToken(managedToken) || !ownerRequest("GET", settingsPath, "", 200).CredentialReady {
+			t.Fatal("controller did not provision the scoped credential")
+		}
+		response := request("GET", settingsPath, "", a.token, 200)
+		if strings.Contains(response.Body.String(), managedToken) {
+			t.Fatal("settings API leaked the workload credential")
+		}
+		request("GET", "/api/me", "", managedToken, 401)
+		request("GET", "/api/workspaces", "", managedToken, 401)
+		request("GET", workload.APIPrefix+"/workloads", "", managedToken, 200)
+		request("POST", workload.APIPrefix+"/volumes", `{"name":"over-limit","size":"2Gi"}`, managedToken, 409)
+		request("POST", control(parent, "workload-token"), "", a.token, 409)
+		ownerRequest("PUT", settingsPath, `{"enabled":true}`, 200)
+		if credential() != managedToken {
+			t.Fatal("repeated opt-in rotated a working token")
+		}
+		ownerRequest("PUT", settingsPath, `{"enabled":false}`, 200)
+		request("GET", workload.APIPrefix+"/workloads", "", managedToken, 401)
+		if credential() != "" {
+			t.Fatal("opt-out retained the workload credential")
+		}
+		ownerRequest("PUT", settingsPath, `{"enabled":true}`, 200)
+		if next := credential(); !validChildToken(next) || next == managedToken {
+			t.Fatal("re-enabling restored a revoked credential")
+		}
+	})
 }
 
 func TestChildResourceOwnership(t *testing.T) {
@@ -519,6 +618,7 @@ func TestChildOpenAPIContract(t *testing.T) {
 	for path, methods := range map[string][]string{
 		"/api/workspaces/{name}/workload-access":      {"get", "put"},
 		"/api/workspaces/{name}/workload-token":       {"post", "delete"},
+		"/api/workspaces/{name}/workload-settings":    {"get", "put"},
 		workload.APIPrefix + "/workloads":             {"get", "post"},
 		workload.APIPrefix + "/workloads/{name}":      {"get", "delete"},
 		workload.APIPrefix + "/workloads/{name}/logs": {"get"},
@@ -550,18 +650,22 @@ func TestChildOpenAPIContract(t *testing.T) {
 	}{
 		{"ChildWorkloadSpec", workload.Spec{}}, {"ChildMount", workload.Mount{}}, {"ChildWorkload", workload.Item{}},
 		{"ChildVolume", workload.Volume{}}, {"ChildExecRequest", workload.ExecRequest{}}, {"ChildExecResult", workload.ExecResult{}},
-		{"ChildBudget", childBudget{}},
+		{"ChildBudget", childBudget{}}, {"ChildLimits", childLimits{}}, {"WorkloadSettings", workloadSettings{}},
 	} {
 		properties := schemas[test.schema].(object)["properties"].(object)
-		typ := reflect.TypeOf(test.value)
-		if len(properties) != typ.NumField() {
-			t.Fatalf("%s property count differs from Go wire type", test.schema)
-		}
-		for i := 0; i < typ.NumField(); i++ {
-			name := strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]
+		count := 0
+		for _, field := range reflect.VisibleFields(reflect.TypeOf(test.value)) {
+			name := strings.Split(field.Tag.Get("json"), ",")[0]
+			if name == "" {
+				continue
+			}
+			count++
 			if properties[name] == nil {
 				t.Fatalf("%s missing Go wire property %s", test.schema, name)
 			}
+		}
+		if len(properties) != count {
+			t.Fatalf("%s property count differs from Go wire type", test.schema)
 		}
 	}
 }

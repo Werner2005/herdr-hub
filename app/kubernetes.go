@@ -230,7 +230,7 @@ func (k *kubernetes) resources(w workspace, token string) []object {
 	}
 	addSharedMounts(pod, w.Volumes)
 	addConfigurationMappings(pod, w.ResolvedConfigurations)
-	updateWorkspaceHubURL(pod["containers"].([]object)[0], k.workspaceHubURL)
+	updateWorkspaceWorkloadConfig(pod, pod["containers"].([]object)[0], w.Name, k.workspaceHubURL)
 	deployment := makeObj("apps/v1", "Deployment", object{"replicas": 1, "strategy": object{"type": "Recreate"}, "selector": object{"matchLabels": labels}, "template": object{"metadata": object{"labels": labels}, "spec": pod}})
 	if len(w.ResolvedConfigurations) > 0 {
 		deployment["spec"].(object)["template"].(object)["metadata"].(object)["annotations"] = object{"herdr-hub/configuration-version": configurationRevision(w.ResolvedConfigurations)}

@@ -9,20 +9,21 @@ SSH, development tools and a persistent home directory.
 The experimental Go CLI **`herdr-hub`** launches resource-limited child workloads
 through a scoped Hub API without a privileged Docker daemon. It supports named,
 anonymous and workspace-directory volumes, private service discovery, logs and
-non-interactive custom commands. The API is **disabled by default** and requires
-an administrator-defined per-workspace budget. See [the CLI guide](docs/workload-cli.md)
+non-interactive custom commands. The API is **disabled by default**. When enabled
+in Helm, workspace owners opt in from the dashboard, administrators manage the
+limits, and the Hub supplies a scoped credential. See [the CLI guide](docs/workload-cli.md)
 for configuration, security boundaries and remaining interactive-session work.
 
 ## Public artifacts
 
 | Artifact | Location |
 | --- | --- |
-| Workspace image | `ghcr.io/werner2005/herdr-hub/workspace:v0.3.8` |
-| Hub image | `ghcr.io/werner2005/herdr-hub/hub:v0.3.8` |
+| Workspace image | `ghcr.io/werner2005/herdr-hub/workspace:v0.3.9` |
+| Hub image | `ghcr.io/werner2005/herdr-hub/hub:v0.3.9` |
 | Helm chart | `oci://ghcr.io/werner2005/herdr-hub/charts/herdr-hub` |
 
-Images support Linux **amd64 and arm64**. The current release is **v0.3.8**;
-its Helm chart version is **0.3.8**. Published artifacts are public and require
+Images support Linux **amd64 and arm64**. The current release is **v0.3.9**;
+its Helm chart version is **0.3.9**. Published artifacts are public and require
 no registry credentials. SHA tags identify tested builds; `main` tracks the
 development branch and `latest` tracks the most recently published stable release.
 Prefer an explicit release or digest in production.
@@ -37,7 +38,7 @@ docker run -d --name herdr-workspace \
   -p 127.0.0.1:7317:7317 -p 127.0.0.1:2222:2222 \
   -e OVIS_TOKEN \
   -v herdr-home:/home/dev \
-  ghcr.io/werner2005/herdr-hub/workspace:v0.3.8
+  ghcr.io/werner2005/herdr-hub/workspace:v0.3.9
 ```
 
 Retain your token securely and use it to sign in at <http://localhost:7317>.
@@ -122,7 +123,7 @@ kubectl create secret generic herdr-hub-auth -n herdr \
 
 helm upgrade --install herdr-hub \
   oci://ghcr.io/werner2005/herdr-hub/charts/herdr-hub \
-  --version 0.3.8 --namespace herdr \
+  --version 0.3.9 --namespace herdr \
   -f values.yaml --wait --timeout 10m
 
 kubectl wait -n herdr certificate/hub-gateway-tls \
@@ -205,8 +206,8 @@ To release:
 3. Push a version tag, for example:
 
    ```sh
-   git tag -a v0.3.8 -m "Herdr Hub v0.3.8"
-   git push origin v0.3.8
+   git tag -a v0.3.9 -m "Herdr Hub v0.3.9"
+   git push origin v0.3.9
    ```
 
 Tags use `vMAJOR.MINOR` or `vMAJOR.MINOR.PATCH`; Helm always uses three components.

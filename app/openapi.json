@@ -2,13 +2,18 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Herdr Hub API",
-    "version": "0.3.8",
+    "version": "0.3.9",
     "description": "Manage Kubernetes workspaces, accounts, API tokens, shared storage and configuration. Use Authorize to enter an API token (without the Bearer prefix). Named API tokens have full admin access as their owner. Browser sessions are also supported. Any supplied Origin header on a mutating request must match the Hub origin. Errors are JSON objects with an error string. Operations may return 400 (invalid input), 401 (authentication required), 403 (permission denied), 404 (not found or not visible), 409 (conflict), 413 (body too large), 429 (login throttled), 500 (database/internal failure), 502 (Kubernetes failure), or 503 (request expired)."
   },
   "servers": [{"url": "/"}],
   "security": [{"bearerAuth": []}, {"sessionAuth": []}],
   "tags": [{"name":"Authentication"},{"name":"API tokens"},{"name":"Users"},{"name":"Workspaces"},{"name":"Settings"},{"name":"Shared volumes"},{"name":"Groups"},{"name":"Configurations"},{"name":"Directory"},{"name":"Child workloads"}],
   "paths": {
+    "/api/workspaces/{name}/workload-settings": {
+      "parameters":[{"$ref":"#/components/parameters/Name"}],
+      "get":{"tags":["Child workloads"],"summary":"Read workload access, limits and provisioning status (workspace owner or admin)","responses":{"200":{"description":"Workload settings without credential contents","content":{"application/json":{"schema":{"$ref":"#/components/schemas/WorkloadSettings"}}}}}},
+      "put":{"tags":["Child workloads"],"summary":"Enable or disable the managed credential, or update workload limits","description":"The workspace owner or an admin can toggle access. Only admins can set limits. The scoped credential is provisioned in the parent workspace and never returned.","requestBody":{"required":true,"content":{"application/json":{"schema":{"oneOf":[{"type":"object","additionalProperties":false,"required":["enabled"],"properties":{"enabled":{"type":"boolean"}}},{"type":"object","additionalProperties":false,"required":["limits"],"properties":{"limits":{"$ref":"#/components/schemas/ChildLimits"}}}]}}}},"responses":{"200":{"description":"Saved settings","content":{"application/json":{"schema":{"$ref":"#/components/schemas/WorkloadSettings"}}}},"409":{"$ref":"#/components/responses/Error"}}}
+    },
     "/api/workspaces/{name}/workload-access": {
       "parameters":[{"$ref":"#/components/parameters/Name"}],
       "get":{"tags":["Child workloads"],"summary":"Read child-workload budget (workspace owner or admin)","responses":{"200":{"description":"Budget; disabled defaults if not configured","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ChildBudget"}}}}}},
@@ -127,7 +132,7 @@
   },
   "components": {
     "securitySchemes": {
-      "workloadAuth":{"type":"http","scheme":"bearer","description":"Separate scoped hhw_ credential issued through /api/workspaces/{name}/workload-token. No administrator or web tokens accepted. Workload API requires workloads.enabled and an enabled parent budget."},
+      "workloadAuth":{"type":"http","scheme":"bearer","description":"Separate scoped hhw_ credential mounted by workload settings or manually issued for a legacy workspace. No administrator or web tokens accepted. Workload API requires workloads.enabled and an enabled parent budget."},
       "bearerAuth":{"type":"http","scheme":"bearer","description":"Named API token or the existing HUB_API_TOKEN. Enter the token without the Bearer prefix."},
       "sessionAuth":{"type":"apiKey","in":"cookie","name":"__Host-herdr_session","description":"Set by /api/login; local insecure development uses herdr_session instead."}
     },
@@ -141,6 +146,8 @@
     },
     "schemas": {
       "ChildBudget":{"type":"object","additionalProperties":false,"required":["enabled","max_workloads","cpu","memory","storage_gi","max_volumes"],"properties":{"enabled":{"type":"boolean"},"max_workloads":{"type":"integer","minimum":1,"maximum":100},"cpu":{"type":"string","example":"2"},"memory":{"type":"string","example":"4Gi"},"storage_gi":{"type":"integer","minimum":1,"maximum":1048576},"max_volumes":{"type":"integer","minimum":1,"maximum":100}}},
+      "ChildLimits":{"type":"object","additionalProperties":false,"required":["max_workloads","cpu","memory","storage_gi","max_volumes"],"properties":{"max_workloads":{"type":"integer","minimum":1,"maximum":100},"cpu":{"type":"string","example":"2"},"memory":{"type":"string","example":"4Gi"},"storage_gi":{"type":"integer","minimum":1,"maximum":1048576},"max_volumes":{"type":"integer","minimum":1,"maximum":100}}},
+      "WorkloadSettings":{"type":"object","required":["available","managed","credential_ready","budget"],"properties":{"available":{"type":"boolean"},"managed":{"type":"boolean"},"credential_ready":{"type":"boolean"},"budget":{"$ref":"#/components/schemas/ChildBudget"}}},
       "ChildMount":{"type":"object","additionalProperties":false,"required":["kind","target"],"properties":{"kind":{"type":"string","enum":["named","workspace","anonymous"]},"source":{"type":"string","description":"Named volume label, or clean path relative to the authorized parent home PVC. No node paths or arbitrary PVC names. Workspace paths use kubelet's secure subPath checks; symlinks may be rejected. A dot explicitly shares the entire authorized home."},"target":{"type":"string","description":"Clean absolute path, outside reserved system paths. Targets must not overlap."},"read_only":{"type":"boolean","default":false}}},
       "ChildWorkloadSpec":{"type":"object","additionalProperties":false,"required":["name","image","cpu","memory"],"properties":{"name":{"$ref":"#/components/schemas/ResourceName"},"image":{"type":"string","maxLength":512},"command":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":8192},"description":"Override image CMD; ENTRYPOINT is retained unless entrypoint is supplied."},"entrypoint":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":8192}},"env":{"type":"object","maxProperties":128,"additionalProperties":{"type":"string","maxLength":8192},"writeOnly":true,"description":"Values stored only in Kubernetes, never returned or persisted in PostgreSQL."},"workdir":{"type":"string"},"cpu":{"type":"string","pattern":"^[0-9]+(m|\\.[0-9]{1,3})?$","description":"Positive, finite; zero rejected."},"memory":{"type":"string","pattern":"^[0-9]+(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$","description":"Positive, finite; zero rejected."},"mounts":{"type":"array","maxItems":32,"items":{"$ref":"#/components/schemas/ChildMount"}},"ports":{"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"integer","minimum":1,"maximum":65535},"description":"Private TCP service ports only."},"stdin":{"type":"boolean","enum":[false]},"tty":{"type":"boolean","enum":[false]},"auto_remove":{"type":"boolean","description":"Remove completed workload and anonymous storage asynchronously; named volumes survive."}}},
       "ChildWorkload":{"type":"object","required":["id","name","status","spec"],"properties":{"id":{"type":"string"},"name":{"$ref":"#/components/schemas/ResourceName"},"status":{"type":"string","enum":["preparing","pending","launching","starting","running","succeeded","failed","error","lost","deleting"]},"error":{"type":"string"},"hostname":{"type":"string","description":"Internal Service DNS name; no Service exists if no ports were declared."},"exit_code":{"type":"integer"},"spec":{"$ref":"#/components/schemas/ChildWorkloadSpec"}}},

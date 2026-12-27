@@ -51,7 +51,7 @@ Run options (before IMAGE):
 
 Configuration:
   HERDR_HUB_URL             HTTPS origin
-  HERDR_HUB_TOKEN_FILE      regular private file (0600) with scoped hhw_ token
+  HERDR_HUB_TOKEN_FILE      scoped workload credential (provided by the Hub in managed workspaces)
   HERDR_HUB_WORKSPACE_ROOT  local mount-validation root (default /home/dev);
                            never grants server-side mount permissions
 
@@ -112,17 +112,36 @@ func readToken(filename string) (string, error) {
 	if filename == "" {
 		return "", fmt.Errorf("set HERDR_HUB_TOKEN_FILE to a scoped workload credential file")
 	}
-	info, err := os.Lstat(filename)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return "", fmt.Errorf("workload token file must be a regular, non-symlink file accessible only to its owner (0600)")
+	return readTokenFile(filename, filename == workload.ManagedTokenFile)
+}
+
+func readTokenFile(filename string, managed bool) (string, error) {
+	var info os.FileInfo
+	if !managed {
+		var err error
+		info, err = os.Lstat(filename)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			return "", fmt.Errorf("workload token file must be a regular, non-symlink file accessible only to its owner (0600)")
+		}
 	}
 	f, err := os.Open(filename)
 	if err != nil {
+		if managed && os.IsNotExist(err) {
+			return "", fmt.Errorf("workload credential is not mounted yet; enable Workload access in the Hub workspace settings")
+		}
 		return "", fmt.Errorf("cannot read workload token file")
 	}
 	defer f.Close()
 	opened, err := f.Stat()
-	if err != nil || !os.SameFile(info, opened) || opened.Mode().Perm()&0077 != 0 {
+	if err != nil || !opened.Mode().IsRegular() {
+		return "", fmt.Errorf("invalid workload token file")
+	}
+	// The controller's read-only Kubernetes Secret is projected through a
+	// symlink with fsGroup read access; keep manual token files owner-only.
+	if managed && opened.Mode().Perm()&^0440 != 0 {
+		return "", fmt.Errorf("invalid permissions on the managed workload token file")
+	}
+	if !managed && (!os.SameFile(info, opened) || opened.Mode().Perm()&0077 != 0) {
 		return "", fmt.Errorf("workload token file changed while opening")
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 4097))

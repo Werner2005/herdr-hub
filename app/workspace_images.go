@@ -5,14 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path"
+	"reflect"
 	"slices"
 	"time"
+
+	"github.com/Werner2005/herdr-hub/internal/workload"
 )
 
 // Runtime updates are separate from create-only provisioning retries. Update the
 // existing Deployment in place, preserving its PVC, credentials and custom spec.
 func (k *kubernetes) updateWorkspaceImage(ctx context.Context, name string) (bool, error) {
-	name = resourceName(name)
+	parent := name
+	name = resourceName(parent)
 	for attempt := 0; attempt < 5; attempt++ {
 		deployment, status, err := k.call(ctx, "GET", "deployments", name, nil)
 		if status == 404 {
@@ -43,8 +48,8 @@ func (k *kubernetes) updateWorkspaceImage(ctx context.Context, name string) (boo
 				continue
 			}
 			policy := env("WORKSPACE_IMAGE_PULL_POLICY", "IfNotPresent")
-			urlChanged := updateWorkspaceHubURL(container, k.workspaceHubURL)
-			if !urlChanged && container["image"] == k.image && container["imagePullPolicy"] == policy {
+			configChanged := updateWorkspaceWorkloadConfig(pod, container, parent, k.workspaceHubURL)
+			if !configChanged && container["image"] == k.image && container["imagePullPolicy"] == policy {
 				return false, nil
 			}
 			container["image"] = k.image
@@ -64,28 +69,46 @@ func (k *kubernetes) updateWorkspaceImage(ctx context.Context, name string) (boo
 	return false, fmt.Errorf("workspace %s changed concurrently; retrying next runtime update pass", name)
 }
 
-// HERDR_HUB_URL is owned by the Hub, independently of other env entries.
-func updateWorkspaceHubURL(container object, url string) bool {
-	const name = "HERDR_HUB_URL"
-	envs := objects(container["env"])
-	index := slices.IndexFunc(envs, func(e object) bool { return e["name"] == name })
-	if url == "" {
+func updateWorkspaceWorkloadConfig(pod, container object, parent, url string) bool {
+	const volumeName = "herdr-workload-credential"
+	var urlEnv, tokenEnv, mount, volume object
+	if url != "" {
+		urlEnv = object{"name": "HERDR_HUB_URL", "value": url}
+		tokenEnv = object{"name": "HERDR_HUB_TOKEN_FILE", "value": workload.ManagedTokenFile}
+		mount = object{"name": volumeName, "mountPath": path.Dir(workload.ManagedTokenFile), "readOnly": true}
+		// Project only this key, with fsGroup read access and no home/subPath
+		// copy. The optional key can appear or disappear without a pod restart.
+		volume = object{"name": volumeName, "secret": object{
+			"secretName": resourceName(parent), "optional": true, "defaultMode": float64(0o440),
+			"items": []any{object{"key": workspaceWorkloadTokenKey, "path": path.Base(workload.ManagedTokenFile)}},
+		}}
+	}
+	urlChanged := updateWorkspaceEntry(container, "env", "HERDR_HUB_URL", urlEnv)
+	tokenChanged := updateWorkspaceEntry(container, "env", "HERDR_HUB_TOKEN_FILE", tokenEnv)
+	mountChanged := updateWorkspaceEntry(container, "volumeMounts", volumeName, mount)
+	volumeChanged := updateWorkspaceEntry(pod, "volumes", volumeName, volume)
+	return urlChanged || tokenChanged || mountChanged || volumeChanged
+}
+
+func updateWorkspaceEntry(target object, field, name string, desired object) bool {
+	entries := objects(target[field])
+	index := slices.IndexFunc(entries, func(entry object) bool { return entry["name"] == name })
+	if desired == nil {
 		if index < 0 {
 			return false
 		}
-		container["env"] = slices.Delete(envs, index, index+1)
+		target[field] = slices.Delete(entries, index, index+1)
 		return true
 	}
-	entry := object{"name": name, "value": url}
 	if index < 0 {
-		container["env"] = append(envs, entry)
+		target[field] = append(entries, desired)
 		return true
 	}
-	if envs[index]["value"] == url && envs[index]["valueFrom"] == nil {
+	if reflect.DeepEqual(entries[index], desired) {
 		return false
 	}
-	envs[index] = entry
-	container["env"] = envs
+	entries[index] = desired
+	target[field] = entries
 	return true
 }
 

@@ -16,7 +16,7 @@ func (a *application) stopForCredentialChange(ctx context.Context, item workspac
 	if err := a.childReferences(ctx, item.Name); err != nil {
 		return err
 	}
-	if _, err := a.db.Exec(ctx, `DELETE FROM hub_child_tokens WHERE parent=$1`, item.Name); err != nil {
+	if err := a.revokeWorkspaceWorkloadToken(ctx, item.Name); err != nil {
 		return err
 	}
 	if item.Status == "deleting" {

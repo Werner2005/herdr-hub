@@ -11,6 +11,7 @@ import { EgressEditor, WorkspaceEgress } from "./egress.jsx";
 import { Modal } from "./modal.jsx";
 import { Field, Form } from "./form.jsx";
 import { WorkspaceLogs } from "./workspace-logs.jsx";
+import { WorkspaceWorkloads } from "./workspace-workloads.jsx";
 
 function App() {
  const [user,setUser]=useState(null), [items,setItems]=useState([]), [users,setUsers]=useState([]);
@@ -142,7 +143,8 @@ function App() {
          {item.ssh_port>0&&<p><code>ssh -p {item.ssh_port} dev@{item.ssh_host||"gateway-address"}</code></p>}</>}
         {item.status==="undeployed"&&<p className="intro-copy">Undeployed to save runtime resources. Your home files, credentials, and shared-volume assignments are retained. Deploy to reconnect.</p>}
          {item.resources&&<p className="intro-copy">CPU request: {item.resources.cpu_request} · limit: {item.resources.cpu_limit||"none"}. Memory request: {item.resources.memory_request} · limit: {item.resources.memory_limit}.</p>}
-          <WorkspaceResourceSettings item={item} defaults={config.resource_defaults} api={api} action={action} busy={busy} limits={admin?undefined:config.security_limits}/>
+           <WorkspaceResourceSettings item={item} defaults={config.resource_defaults} api={api} action={action} busy={busy} limits={admin?undefined:config.security_limits}/>
+           <WorkspaceWorkloads key={item.owner} item={item} admin={admin} api={api} action={action} busy={busy}/>
          <h4>SSH public keys ({savedKeys(item).length})</h4>
           <ul className="ssh-key-list">{savedKeys(item).map((saved,index)=><li key={`${index}-${saved}`}><code>{saved}</code><button type="button" className="secondary-button" aria-label={`Remove SSH key ${index+1} from ${item.name}`} disabled={busy||item.status==="deleting"} onClick={()=>action(()=>saveKeys(item,savedKeys(item).filter((_,i)=>i!==index).join("\n")))}>Remove</button></li>)}</ul>
          {savedKeys(item).length===0&&<p className="intro-copy">No SSH keys. Add a key to enable SSH access.</p>}

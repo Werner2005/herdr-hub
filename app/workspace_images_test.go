@@ -12,7 +12,7 @@ import (
 )
 
 func TestWorkspaceImageUpdate(t *testing.T) {
-	for _, scenario := range []string{"upgrade", "unchanged", "conflict", "conflict-exhausted", "missing", "deleting", "unmanaged", "wrong-strategy", "no-container", "api-failure", "pull-policy"} {
+	for _, scenario := range []string{"upgrade", "unchanged", "conflict", "conflict-exhausted", "missing", "deleting", "unmanaged", "wrong-strategy", "no-container", "api-failure", "pull-policy", "hub-url-enabled", "hub-url-changed", "hub-url-disabled"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Setenv("WORKSPACE_IMAGE_PULL_POLICY", "Always")
 			tokenFile := filepath.Join(t.TempDir(), "token")
@@ -34,6 +34,14 @@ func TestWorkspaceImageUpdate(t *testing.T) {
 			container["image"] = "registry/herdr:old"
 			pod["containers"] = append(containers, object{"name": "sidecar", "image": "sidecar:keep"})
 			switch scenario {
+			case "hub-url-enabled", "hub-url-changed", "hub-url-disabled":
+				container["image"] = k.image
+				if scenario != "hub-url-enabled" {
+					container["env"] = append(container["env"].([]any), object{"name": "HERDR_HUB_URL", "value": "https://old.example.com"})
+				}
+				if scenario != "hub-url-disabled" {
+					k.workspaceHubURL = "https://hub.example.com"
+				}
 			case "unchanged":
 				container["image"] = k.image
 			case "pull-policy":
@@ -56,6 +64,16 @@ func TestWorkspaceImageUpdate(t *testing.T) {
 			wantContainer := want["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
 			wantContainer["image"] = k.image
 			wantContainer["imagePullPolicy"] = "Always"
+			switch scenario {
+			case "hub-url-enabled":
+				wantContainer["env"] = append(wantContainer["env"].([]any), object{"name": "HERDR_HUB_URL", "value": k.workspaceHubURL})
+			case "hub-url-changed":
+				envs := wantContainer["env"].([]any)
+				envs[len(envs)-1] = object{"name": "HERDR_HUB_URL", "value": k.workspaceHubURL}
+			case "hub-url-disabled":
+				envs := wantContainer["env"].([]any)
+				wantContainer["env"] = envs[:len(envs)-1]
+			}
 			gets, puts := 0, 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/apis/apps/v1/namespaces/test/deployments/herdr-demo" || r.Header.Get("Authorization") != "Bearer test-token" {
@@ -99,7 +117,8 @@ func TestWorkspaceImageUpdate(t *testing.T) {
 			k.client, k.base, k.tokenFile = server.Client(), server.URL, tokenFile
 			changed, err := k.updateWorkspaceImage(context.Background(), "demo")
 			wantError := scenario == "unmanaged" || scenario == "wrong-strategy" || scenario == "no-container" || scenario == "api-failure" || scenario == "conflict-exhausted"
-			wantChange := scenario == "upgrade" || scenario == "conflict" || scenario == "pull-policy"
+			wantChange := scenario == "upgrade" || scenario == "conflict" || scenario == "pull-policy" ||
+				scenario == "hub-url-enabled" || scenario == "hub-url-changed" || scenario == "hub-url-disabled"
 			if (err != nil) != wantError || changed != wantChange {
 				t.Fatalf("changed=%v err=%v", changed, err)
 			}
@@ -116,5 +135,27 @@ func TestWorkspaceImageUpdate(t *testing.T) {
 				t.Fatalf("retry limit ignored: gets=%d puts=%d", gets, puts)
 			}
 		})
+	}
+}
+
+func TestNewWorkspaceHubURL(t *testing.T) {
+	const origin = "https://hub.example.com"
+	for _, url := range []string{"", origin} {
+		k := &kubernetes{workspaceHubURL: url}
+		deployment := k.resources(workspace{Name: "demo"}, "token")[2]
+		pod := deployment["spec"].(object)["template"].(object)["spec"].(object)
+		container := objects(pod["containers"])[0]
+		found := false
+		for _, entry := range objects(container["env"]) {
+			if entry["name"] == "HERDR_HUB_URL" {
+				found = true
+				if entry["value"] != url {
+					t.Fatalf("unexpected workspace URL: %v", entry["value"])
+				}
+			}
+		}
+		if found != (url != "") {
+			t.Fatalf("URL %q, environment entry present: %v", url, found)
+		}
 	}
 }

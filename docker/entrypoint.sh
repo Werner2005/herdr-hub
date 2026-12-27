@@ -32,7 +32,14 @@ if ! sudo test -f "$ssh_host_key_dir/ssh_host_ed25519_key"; then
 fi
 # Kubernetes fsGroup can add group permissions when a PVC is remounted.
 sudo chmod 0600 "$ssh_host_key_dir/ssh_host_ed25519_key"
-sudo /usr/sbin/sshd -t -f /etc/ssh/sshd_config
+# SSH sessions do not inherit the container environment. Pass the public
+# endpoint explicitly without forwarding any credentials.
+ssh_env="PATH=/home/dev/.local/bin:/home/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin"
+if [[ -n "${HERDR_HUB_URL:-}" ]]; then
+  ssh_env+=" HERDR_HUB_URL=$HERDR_HUB_URL"
+fi
+sshd_args=(-f /etc/ssh/sshd_config -o "SetEnv $ssh_env")
+sudo /usr/sbin/sshd -t "${sshd_args[@]}"
 
 herdr_pid=
 sshd_pid=
@@ -50,7 +57,7 @@ trap cleanup EXIT INT TERM
 sudo /usr/local/bin/herdr-update-packages &
 updates_pid=$!
 
-sudo /usr/sbin/sshd -D -e -f /etc/ssh/sshd_config &
+sudo /usr/sbin/sshd -D -e "${sshd_args[@]}" &
 sshd_pid=$!
 
 # Clear stale process bookkeeping before the installer tries to stop a legacy

@@ -30,6 +30,12 @@ Enabling adds namespace Pod create/get/delete, Pod log get, and Pod exec get/cre
 permissions to the Hub, and permits workspace-to-Gateway HTTPS TCP 443 traffic. It does not give
 workspaces Kubernetes credentials.
 
+The chart sets `HERDR_HUB_URL` in all workspace runtimes, including SSH
+sessions, while `workloads.enabled` is true. It defaults to the HTTPS origin
+of the Hub Gateway HTTPRoute. Set `workloads.hubURL` to override it or when
+using an external route. Helm changes roll out to existing deployments;
+disabling the feature removes the variable.
+
 Through the normal authenticated Hub API:
 
 1. `PUT /api/workspaces/NAME/workload-access` (admin only):
@@ -40,8 +46,9 @@ Through the normal authenticated Hub API:
    `token` in a regular mode-0600 file inside the workspace. It expires after
    24 hours and replaces any previous credential. No automatic Secret injection
    into an existing workspace is performed.
-3. Set `HERDR_HUB_URL` to the Hub's HTTPS origin and `HERDR_HUB_TOKEN_FILE` to
-   that private file. The gateway must present a trusted certificate. The CNI must
+3. Set `HERDR_HUB_TOKEN_FILE` to that private file. For shells outside the
+   managed workspace, also set `HERDR_HUB_URL` to the Hub's HTTPS origin.
+   The gateway must present a trusted certificate. The CNI must
    match the post-DNAT gateway pods; outside-cluster proxies may need an explicit
    administrator-managed egress rule. The gateway allowance is L3/L4: it permits
    all hostnames on that gateway's port 443, not just the Hub hostname.

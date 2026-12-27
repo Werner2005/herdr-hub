@@ -11,7 +11,6 @@ PermitRootLogin no
 PermitEmptyPasswords no
 StrictModes yes
 AllowUsers dev
-SetEnv PATH=/home/dev/.local/bin:/home/dev/.bun/bin:/usr/local/bin:/usr/bin:/bin
 AllowTcpForwarding yes
 GatewayPorts no
 X11Forwarding no

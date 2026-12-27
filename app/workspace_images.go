@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 )
 
-// Image upgrades are separate from create-only provisioning retries. Update the
+// Runtime updates are separate from create-only provisioning retries. Update the
 // existing Deployment in place, preserving its PVC, credentials and custom spec.
 func (k *kubernetes) updateWorkspaceImage(ctx context.Context, name string) (bool, error) {
 	name = resourceName(name)
@@ -31,7 +32,7 @@ func (k *kubernetes) updateWorkspaceImage(ctx context.Context, name string) (boo
 		spec, _ := deployment["spec"].(map[string]any)
 		strategy, _ := spec["strategy"].(map[string]any)
 		if strategy["type"] != "Recreate" {
-			return false, fmt.Errorf("workspace %s must use Recreate before updating its image", name)
+			return false, fmt.Errorf("workspace %s must use Recreate before updating its runtime", name)
 		}
 		template, _ := spec["template"].(map[string]any)
 		pod, _ := template["spec"].(map[string]any)
@@ -42,7 +43,8 @@ func (k *kubernetes) updateWorkspaceImage(ctx context.Context, name string) (boo
 				continue
 			}
 			policy := env("WORKSPACE_IMAGE_PULL_POLICY", "IfNotPresent")
-			if container["image"] == k.image && container["imagePullPolicy"] == policy {
+			urlChanged := updateWorkspaceHubURL(container, k.workspaceHubURL)
+			if !urlChanged && container["image"] == k.image && container["imagePullPolicy"] == policy {
 				return false, nil
 			}
 			container["image"] = k.image
@@ -59,7 +61,32 @@ func (k *kubernetes) updateWorkspaceImage(ctx context.Context, name string) (boo
 			return false, fmt.Errorf("workspace %s has no herdr container", name)
 		}
 	}
-	return false, fmt.Errorf("workspace %s changed concurrently; retrying next image update pass", name)
+	return false, fmt.Errorf("workspace %s changed concurrently; retrying next runtime update pass", name)
+}
+
+// HERDR_HUB_URL is owned by the Hub, independently of other env entries.
+func updateWorkspaceHubURL(container object, url string) bool {
+	const name = "HERDR_HUB_URL"
+	envs := objects(container["env"])
+	index := slices.IndexFunc(envs, func(e object) bool { return e["name"] == name })
+	if url == "" {
+		if index < 0 {
+			return false
+		}
+		container["env"] = slices.Delete(envs, index, index+1)
+		return true
+	}
+	entry := object{"name": name, "value": url}
+	if index < 0 {
+		container["env"] = append(envs, entry)
+		return true
+	}
+	if envs[index]["value"] == url && envs[index]["valueFrom"] == nil {
+		return false
+	}
+	envs[index] = entry
+	container["env"] = envs
+	return true
 }
 
 func (a *application) reconcileWorkspaceImages(ctx context.Context) error {
@@ -100,7 +127,7 @@ func (a *application) reconcileWorkspaceImages(ctx context.Context) error {
 			}
 			changed, err := a.kube.updateWorkspaceImage(ctx, name)
 			if changed {
-				log.Printf("workspace %s rolling out image %s", name, a.kube.image)
+				log.Printf("workspace %s rolling out runtime settings (image %s)", name, a.kube.image)
 			}
 			return err
 		}()
@@ -117,7 +144,7 @@ func (a *application) runWorkspaceImageUpdates(ctx context.Context) {
 	for {
 		passCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		if err := a.reconcileWorkspaceImages(passCtx); err != nil {
-			log.Printf("workspace image update needs retry: %v", err)
+			log.Printf("workspace runtime update needs retry: %v", err)
 		}
 		cancel()
 		select {

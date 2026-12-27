@@ -22,6 +22,7 @@ type object = map[string]any
 type kubernetes struct {
 	client                                                                                                                *http.Client
 	base, namespace, tokenFile, image, domain, gateway, gatewayNamespace, webListener, sshHost, storageClass, storageSize string
+	workspaceHubURL                                                                                                       string
 	listeners                                                                                                             map[string]int
 	sshPortStart, sshPortEnd                                                                                              int
 }
@@ -46,6 +47,9 @@ func newKubernetes() (*kubernetes, error) {
 	k := &kubernetes{client: &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}, base: "https://" + net.JoinHostPort(os.Getenv("KUBERNETES_SERVICE_HOST"), env("KUBERNETES_SERVICE_PORT", "443")), tokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token", namespace: os.Getenv("WORKSPACE_NAMESPACE"), image: os.Getenv("WORKSPACE_IMAGE"), domain: os.Getenv("WORKSPACE_DOMAIN"), gateway: os.Getenv("WORKSPACE_GATEWAY"), gatewayNamespace: os.Getenv("WORKSPACE_GATEWAY_NAMESPACE"), webListener: env("WORKSPACE_WEB_LISTENER", "https"), sshHost: os.Getenv("WORKSPACE_SSH_HOST"), storageClass: os.Getenv("WORKSPACE_STORAGE_CLASS"), storageSize: env("WORKSPACE_STORAGE_SIZE", "10Gi"), listeners: map[string]int{}}
 	if k.namespace == "" || k.image == "" || k.domain == "" || k.gateway == "" {
 		return nil, fmt.Errorf("workspace namespace, image, domain and Gateway are required")
+	}
+	if workloadsEnabled() {
+		k.workspaceHubURL = os.Getenv("WORKSPACE_HUB_URL")
 	}
 	if err = json.Unmarshal([]byte(env("WORKSPACE_SSH_LISTENERS", "{}")), &k.listeners); err != nil {
 		return nil, err
@@ -226,6 +230,7 @@ func (k *kubernetes) resources(w workspace, token string) []object {
 	}
 	addSharedMounts(pod, w.Volumes)
 	addConfigurationMappings(pod, w.ResolvedConfigurations)
+	updateWorkspaceHubURL(pod["containers"].([]object)[0], k.workspaceHubURL)
 	deployment := makeObj("apps/v1", "Deployment", object{"replicas": 1, "strategy": object{"type": "Recreate"}, "selector": object{"matchLabels": labels}, "template": object{"metadata": object{"labels": labels}, "spec": pod}})
 	if len(w.ResolvedConfigurations) > 0 {
 		deployment["spec"].(object)["template"].(object)["metadata"].(object)["annotations"] = object{"herdr-hub/configuration-version": configurationRevision(w.ResolvedConfigurations)}

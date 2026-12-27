@@ -31,7 +31,8 @@ Live commands require:
 
 - An administrator-enabled workload API and enforced NetworkPolicy.
 - An administrator-defined budget for this parent workspace.
-- `HERDR_HUB_URL`: the Hub's HTTPS origin, with a trusted certificate.
+- `HERDR_HUB_URL`: the Hub's HTTPS origin, provided by the Hub in workspaces
+  when the workload API is enabled. The certificate must be trusted.
 - `HERDR_HUB_TOKEN_FILE`: a regular, non-symlink, owner-only file (mode `0600`)
   containing a separate scoped `hhw_` credential.
 

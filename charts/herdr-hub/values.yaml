@@ -43,7 +43,7 @@ hub:
 
 workspaces:
   logsEnabled: false
-  image: ghcr.io/werner2005/herdr-hub/workspace:v0.3.7
+  image: ghcr.io/werner2005/herdr-hub/workspace:v0.3.8
   imagePullPolicy: IfNotPresent
   domain: ""
   gatewayName: ""
@@ -66,13 +66,16 @@ workspaces:
 # per-workspace budget through workload-access. Requires enforced NetworkPolicy.
 workloads:
   enabled: false
+  # HTTPS origin for the workspace CLI. Empty uses the Hub Gateway hostname.
+  # Set explicitly if the chart does not create a Hub HTTPRoute.
+  hubURL: ""
 
 # Optional DNS label. When set, this is used for the Deployment and Service names.
 subdomain: ""
 
 image:
   repository: ghcr.io/werner2005/herdr-hub/hub
-  tag: v0.3.7
+  tag: v0.3.8
   pullPolicy: IfNotPresent
 
 # Existing registry credentials in the release namespace.

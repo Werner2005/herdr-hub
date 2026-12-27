@@ -45,6 +45,26 @@ class WorkloadRBACTests(unittest.TestCase):
         self.assertIn((["pods/log"], ["get"]), rules)
         self.assertFalse(any("pods/exec" in resources for resources, _ in rules))
 
+    def test_workspace_hub_url_follows_workload_setting(self):
+        cases = [
+            (["workloads.hubURL=https://override.example.com"], None),
+            (["workloads.enabled=true"], "https://hub.apps.example.com"),
+            (["workloads.enabled=true", "gateway.hostname="], "https://hub.apps.example.com"),
+            (["workloads.enabled=true", "workloads.hubURL=https://override.example.com:8443"], "https://override.example.com:8443"),
+        ]
+        for settings, expected in cases:
+            with self.subTest(settings=settings):
+                rendered = subprocess.check_output(
+                    [
+                        "helm", "template", "herdr-hub", "charts/herdr-hub", "-n", "herdr",
+                        "-f", "examples/values.yaml", "--show-only", "templates/deployment.yaml",
+                        *[flag for setting in settings for flag in ("--set", setting)],
+                    ],
+                    cwd=ROOT, text=True,
+                )
+                matches = re.findall(r'- name: WORKSPACE_HUB_URL\n\s+value: "([^"]+)"', rendered)
+                self.assertEqual(matches, [] if expected is None else [expected])
+
 
 if __name__ == "__main__":
     unittest.main()

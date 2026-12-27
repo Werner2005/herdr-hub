@@ -15,11 +15,7 @@ spec:
       sectionName: {{ . | quote }}
       {{- end }}
   hostnames:
-    {{- if .Values.gateway.hostname }}
-    - {{ .Values.gateway.hostname | lower | quote }}
-    {{- else }}
-    - {{ printf "%s.%s" (required "Set subdomain when Gateway API is enabled" .Values.subdomain) (required "Set gateway.domain when Gateway API is enabled" .Values.gateway.domain) | lower | quote }}
-    {{- end }}
+    - {{ include "herdr-hub.gatewayHostname" . | quote }}
   rules:
     - matches:
         - path:

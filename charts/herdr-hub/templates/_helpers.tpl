@@ -33,3 +33,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/name: {{ include "herdr-hub.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
+
+{{- define "herdr-hub.gatewayHostname" -}}
+{{- if .Values.gateway.hostname -}}
+{{- .Values.gateway.hostname | lower -}}
+{{- else -}}
+{{- printf "%s.%s" (required "Set subdomain when Gateway API is enabled" .Values.subdomain) (required "Set gateway.domain when Gateway API is enabled" .Values.gateway.domain) | lower -}}
+{{- end -}}
+{{- end -}}

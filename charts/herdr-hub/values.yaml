@@ -43,7 +43,7 @@ hub:
 
 workspaces:
   logsEnabled: false
-  image: ghcr.io/werner2005/herdr-hub/workspace:v0.3.8
+  image: ghcr.io/werner2005/herdr-hub/workspace:v0.3.9
   imagePullPolicy: IfNotPresent
   domain: ""
   gatewayName: ""
@@ -62,8 +62,8 @@ workspaces:
   # Optional sandbox RuntimeClass provisioned by the cluster administrator.
   runtimeClassName: ""
 
-# Experimental child-workload API. Administrators must additionally grant a
-# per-workspace budget through workload-access. Requires enforced NetworkPolicy.
+# Experimental child-workload API. Workspace owners opt in via the dashboard,
+# where administrators manage the workspace limits. Requires enforced NetworkPolicy.
 workloads:
   enabled: false
   # HTTPS origin for the workspace CLI. Empty uses the Hub Gateway hostname.
@@ -75,7 +75,7 @@ subdomain: ""
 
 image:
   repository: ghcr.io/werner2005/herdr-hub/hub
-  tag: v0.3.8
+  tag: v0.3.9
   pullPolicy: IfNotPresent
 
 # Existing registry credentials in the release namespace.

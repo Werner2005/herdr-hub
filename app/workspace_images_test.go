@@ -37,7 +37,7 @@ func TestWorkspaceImageUpdate(t *testing.T) {
 			case "hub-url-enabled", "hub-url-changed", "hub-url-disabled":
 				container["image"] = k.image
 				if scenario != "hub-url-enabled" {
-					container["env"] = append(container["env"].([]any), object{"name": "HERDR_HUB_URL", "value": "https://old.example.com"})
+					updateWorkspaceWorkloadConfig(pod, container, "demo", "https://old.example.com")
 				}
 				if scenario != "hub-url-disabled" {
 					k.workspaceHubURL = "https://hub.example.com"
@@ -61,18 +61,15 @@ func TestWorkspaceImageUpdate(t *testing.T) {
 			before, _ := json.Marshal(stored)
 			var want object
 			_ = json.Unmarshal(before, &want)
-			wantContainer := want["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+			wantPod := want["spec"].(object)["template"].(object)["spec"].(object)
+			wantContainer := objects(wantPod["containers"])[0]
 			wantContainer["image"] = k.image
 			wantContainer["imagePullPolicy"] = "Always"
 			switch scenario {
-			case "hub-url-enabled":
-				wantContainer["env"] = append(wantContainer["env"].([]any), object{"name": "HERDR_HUB_URL", "value": k.workspaceHubURL})
-			case "hub-url-changed":
-				envs := wantContainer["env"].([]any)
-				envs[len(envs)-1] = object{"name": "HERDR_HUB_URL", "value": k.workspaceHubURL}
-			case "hub-url-disabled":
-				envs := wantContainer["env"].([]any)
-				wantContainer["env"] = envs[:len(envs)-1]
+			case "hub-url-enabled", "hub-url-changed", "hub-url-disabled":
+				updateWorkspaceWorkloadConfig(wantPod, wantContainer, "demo", k.workspaceHubURL)
+				raw, _ := json.Marshal(want)
+				_ = json.Unmarshal(raw, &want)
 			}
 			gets, puts := 0, 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -138,24 +135,35 @@ func TestWorkspaceImageUpdate(t *testing.T) {
 	}
 }
 
-func TestNewWorkspaceHubURL(t *testing.T) {
+func TestNewWorkspaceWorkloadConfig(t *testing.T) {
 	const origin = "https://hub.example.com"
 	for _, url := range []string{"", origin} {
 		k := &kubernetes{workspaceHubURL: url}
 		deployment := k.resources(workspace{Name: "demo"}, "token")[2]
 		pod := deployment["spec"].(object)["template"].(object)["spec"].(object)
 		container := objects(pod["containers"])[0]
-		found := false
+		values := map[string]any{}
 		for _, entry := range objects(container["env"]) {
-			if entry["name"] == "HERDR_HUB_URL" {
-				found = true
-				if entry["value"] != url {
-					t.Fatalf("unexpected workspace URL: %v", entry["value"])
-				}
+			values[entry["name"].(string)] = entry["value"]
+		}
+		var credential object
+		for _, volume := range objects(pod["volumes"]) {
+			if volume["name"] == "herdr-workload-credential" {
+				credential = volume["secret"].(object)
 			}
 		}
-		if found != (url != "") {
-			t.Fatalf("URL %q, environment entry present: %v", url, found)
+		if url == "" {
+			if values["HERDR_HUB_URL"] != nil || values["HERDR_HUB_TOKEN_FILE"] != nil || credential != nil {
+				t.Fatal("disabled workspace exposes managed workload configuration")
+			}
+			continue
+		}
+		if values["HERDR_HUB_URL"] != url || values["HERDR_HUB_TOKEN_FILE"] != "/run/herdr-hub/workload/token" {
+			t.Fatal("workspace CLI environment missing")
+		}
+		if credential["secretName"] != "herdr-demo" || credential["optional"] != true ||
+			!reflect.DeepEqual(credential["items"], []any{object{"key": "workload-token", "path": "token"}}) {
+			t.Fatal("workload mount must project only the optional workspace workload key")
 		}
 	}
 }

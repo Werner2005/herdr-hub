@@ -181,11 +181,20 @@ func TestTokenFile(t *testing.T) {
 			t.Fatalf("accepted unsafe token file %q", path)
 		}
 	}
+	if err := os.Chmod(filename, 0440); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readTokenFile(link, true); err != nil || got != token {
+		t.Fatalf("could not read projected workload token: %v", err)
+	}
 	if err := os.Chmod(filename, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readToken(filename); err == nil {
 		t.Fatal("accepted world-readable token")
+	}
+	if _, err := readTokenFile(link, true); err == nil {
+		t.Fatal("accepted world-readable projected token")
 	}
 	if err := os.Chmod(filename, 0600); err != nil {
 		t.Fatal(err)

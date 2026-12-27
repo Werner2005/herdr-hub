@@ -18,7 +18,11 @@ import (
 )
 
 type childBudget struct {
-	Enabled      bool   `json:"enabled"`
+	Enabled bool `json:"enabled"`
+	childLimits
+}
+
+type childLimits struct {
 	MaxWorkloads int    `json:"max_workloads"`
 	CPU          string `json:"cpu"`
 	Memory       string `json:"memory"`
@@ -28,6 +32,10 @@ type childBudget struct {
 
 func workloadsEnabled() bool {
 	return os.Getenv("WORKLOADS_ENABLED") == "true" && env("WORKSPACE_NETWORK_POLICY_ENABLED", "true") == "true"
+}
+
+func defaultChildBudget() childBudget {
+	return childBudget{childLimits: childLimits{MaxWorkloads: 5, CPU: "2", Memory: "4Gi", StorageGi: 20, MaxVolumes: 10}}
 }
 
 func (b childBudget) validate() error {
@@ -106,7 +114,7 @@ func (a *application) childAccessAPI(w http.ResponseWriter, r *http.Request, par
 	if action == "workload-access" {
 		switch r.Method {
 		case "GET":
-			budget := childBudget{MaxWorkloads: 5, CPU: "2", Memory: "4Gi", StorageGi: 20, MaxVolumes: 10}
+			budget := defaultChildBudget()
 			err := a.db.QueryRow(r.Context(), `SELECT budget FROM hub_child_access WHERE parent=$1`, parent).Scan(&budget)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				writeError(w, 500, "could not load workload access")
@@ -150,6 +158,15 @@ func (a *application) childAccessAPI(w http.ResponseWriter, r *http.Request, par
 		}
 		return
 	}
+	var managed bool
+	if err := a.db.QueryRow(r.Context(), `SELECT COALESCE((SELECT managed FROM hub_child_access WHERE parent=$1),false)`, parent).Scan(&managed); err != nil {
+		writeError(w, 500, "could not load workload credential settings")
+		return
+	}
+	if managed {
+		writeError(w, 409, "configure the managed workload credential through workspace workload settings")
+		return
+	}
 	if r.Method == "DELETE" {
 		if _, err := a.db.Exec(r.Context(), `DELETE FROM hub_child_tokens WHERE parent=$1`, parent); err != nil {
 			writeError(w, 500, "could not revoke workload token")
@@ -168,17 +185,11 @@ func (a *application) childAccessAPI(w http.ResponseWriter, r *http.Request, par
 		writeError(w, 409, "workload access is not enabled for this active workspace")
 		return
 	}
-	first, err := childID()
+	token, err := newChildToken()
 	if err != nil {
 		writeError(w, 500, "could not generate credential")
 		return
 	}
-	second, err := childID()
-	if err != nil {
-		writeError(w, 500, "could not generate credential")
-		return
-	}
-	token := "hhw_" + first + second
 	expires := time.Now().UTC().Add(24 * time.Hour)
 	_, err = a.db.Exec(r.Context(), `INSERT INTO hub_child_tokens(parent,owner,hash,expires_at) VALUES($1,$2,$3,$4)
  ON CONFLICT(parent) DO UPDATE SET owner=$2,hash=$3,expires_at=$4`, parent, owner, sessionHash(token), expires)
@@ -187,6 +198,14 @@ func (a *application) childAccessAPI(w http.ResponseWriter, r *http.Request, par
 		return
 	}
 	writeJSON(w, 201, object{"token": token, "expires_at": expires})
+}
+
+func newChildToken() (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return "hhw_" + hex.EncodeToString(raw), nil
 }
 
 // Parent lifecycle changes are refused while children or retained child volumes

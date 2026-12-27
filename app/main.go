@@ -108,6 +108,7 @@ func main() {
 	go a.runPortUpdates(context.Background())
 	go a.runEgressUpdates(context.Background())
 	go a.runChildUpdates(context.Background())
+	go a.runWorkspaceWorkloadUpdates(context.Background())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, c := context.WithTimeout(r.Context(), 2*time.Second)
@@ -155,7 +156,8 @@ func initializeDatabase(ctx context.Context, db *pgxpool.Pool) error {
     CREATE UNIQUE INDEX IF NOT EXISTS workspace_external_port ON workspace_ports(external_port) WHERE external_port>0;
     CREATE TABLE IF NOT EXISTS hub_egress_defaults(id INTEGER PRIMARY KEY CHECK(id=1), rules JSONB NOT NULL, status TEXT NOT NULL DEFAULT 'pending', error TEXT NOT NULL DEFAULT '');
      CREATE TABLE IF NOT EXISTS workspace_egress(workspace TEXT PRIMARY KEY REFERENCES workspaces(name) ON DELETE CASCADE, rules JSONB NOT NULL, status TEXT NOT NULL DEFAULT 'pending', error TEXT NOT NULL DEFAULT '');
-     CREATE TABLE IF NOT EXISTS hub_child_access(parent TEXT PRIMARY KEY REFERENCES workspaces(name) ON DELETE CASCADE, budget JSONB NOT NULL);
+      CREATE TABLE IF NOT EXISTS hub_child_access(parent TEXT PRIMARY KEY REFERENCES workspaces(name) ON DELETE CASCADE, budget JSONB NOT NULL);
+      ALTER TABLE hub_child_access ADD COLUMN IF NOT EXISTS managed BOOLEAN NOT NULL DEFAULT false;
      CREATE TABLE IF NOT EXISTS hub_child_tokens(parent TEXT PRIMARY KEY REFERENCES workspaces(name) ON DELETE CASCADE, owner TEXT NOT NULL, hash TEXT UNIQUE NOT NULL, expires_at TIMESTAMPTZ NOT NULL);
      CREATE TABLE IF NOT EXISTS hub_children(id TEXT PRIMARY KEY, parent TEXT NOT NULL REFERENCES workspaces(name), name TEXT NOT NULL, spec JSONB NOT NULL, mounts JSONB NOT NULL DEFAULT '[]',
        status TEXT NOT NULL DEFAULT 'preparing', error TEXT NOT NULL DEFAULT '', exit_code INTEGER, expires_at TIMESTAMPTZ NOT NULL, UNIQUE(parent,name));
@@ -269,6 +271,10 @@ func (a *application) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) == 3 && parts[0] == "workspaces" && validName(parts[1]) && (parts[2] == "workload-access" || parts[2] == "workload-token") {
 		a.childAccessAPI(w, r, parts[1], parts[2])
+		return
+	}
+	if len(parts) == 3 && parts[0] == "workspaces" && validName(parts[1]) && parts[2] == "workload-settings" {
+		a.workspaceWorkloadSettings(w, r, parts[1])
 		return
 	}
 	if p == "egress-defaults" {

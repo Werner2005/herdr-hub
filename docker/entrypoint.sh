@@ -38,6 +38,9 @@ ssh_env="PATH=/home/dev/.local/bin:/home/dev/.bun/bin:/usr/local/bin:/usr/bin:/b
 if [[ -n "${HERDR_HUB_URL:-}" ]]; then
   ssh_env+=" HERDR_HUB_URL=$HERDR_HUB_URL"
 fi
+if [[ "${HERDR_HUB_TOKEN_FILE:-}" == /run/herdr-hub/workload/token ]]; then
+  ssh_env+=" HERDR_HUB_TOKEN_FILE=$HERDR_HUB_TOKEN_FILE"
+fi
 sshd_args=(-f /etc/ssh/sshd_config -o "SetEnv $ssh_env")
 sudo /usr/sbin/sshd -t "${sshd_args[@]}"
 

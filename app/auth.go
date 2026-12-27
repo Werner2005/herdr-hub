@@ -40,6 +40,9 @@ func (a *application) authenticate(r *http.Request) (identity, bool) {
 			return identity{}, false
 		}
 		token := strings.TrimPrefix(h, "Bearer ")
+		if strings.HasPrefix(token, "hhw_") {
+			return identity{}, false
+		}
 		if a.token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.token)) == 1 {
 			return identity{"", "admin"}, true
 		}

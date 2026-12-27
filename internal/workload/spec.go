@@ -10,6 +10,7 @@ import (
 )
 
 const APIPrefix = "/api/workload/v1"
+const ManagedTokenFile = "/run/herdr-hub/workload/token"
 
 var namePattern = regexp.MustCompile(`^[a-z]([a-z0-9-]*[a-z0-9])?$`)
 var envPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

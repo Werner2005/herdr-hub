@@ -30,11 +30,12 @@ herdr-hub --help
 Live commands require:
 
 - An administrator-enabled workload API and enforced NetworkPolicy.
-- An administrator-defined budget for this parent workspace.
+- Workload access enabled by the workspace owner in the Hub dashboard, subject
+  to the workspace's limits.
 - `HERDR_HUB_URL`: the Hub's HTTPS origin, provided by the Hub in workspaces
   when the workload API is enabled. The certificate must be trusted.
-- `HERDR_HUB_TOKEN_FILE`: a regular, non-symlink, owner-only file (mode `0600`)
-  containing a separate scoped `hhw_` credential.
+- `HERDR_HUB_TOKEN_FILE`: points to a workload-only credential mounted
+  automatically when the workspace has enabled access.
 
 Do not print, copy into command arguments, commit, or include the credential in
 logs. Do not substitute a Hub administrator token, a workspace web token or
@@ -42,11 +43,10 @@ Kubernetes credentials. If access is missing, ask the user/administrator to
 configure it; do not search unrelated files for credentials, broaden permissions
 or disable TLS verification.
 
-An owner/admin can issue a scoped token through
-`POST /api/workspaces/NAME/workload-token` after an administrator configures
-`PUT /api/workspaces/NAME/workload-access`. Issuance replaces the previous token;
-tokens expire after 24 hours. `DELETE .../workload-token` revokes access.
-These control endpoints use normal Hub authentication, not the scoped CLI token.
+If the credential is missing, ask the workspace owner to use **Workload access**
+in the Hub workspace settings. Allow time for it to be mounted. Administrators
+set the limits in that same panel; the workspace credential can only call the
+workload API.
 
 ## Start and inspect a service
 

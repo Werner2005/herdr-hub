@@ -12,7 +12,7 @@ func (a *application) undeploy(w http.ResponseWriter, r *http.Request, name stri
 		writeError(w, 409, err.Error())
 		return
 	}
-	if _, err := a.db.Exec(r.Context(), `DELETE FROM hub_child_tokens WHERE parent=$1`, name); err != nil {
+	if err := a.revokeWorkspaceWorkloadToken(r.Context(), name); err != nil {
 		writeError(w, 500, "could not revoke workload access")
 		return
 	}

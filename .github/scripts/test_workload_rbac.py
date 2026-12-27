@@ -11,12 +11,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(shutil.which("helm"), "Helm required (installed by chart CI job)")
 class WorkloadRBACTests(unittest.TestCase):
-    def rules(self, enabled):
+    def rules(self, enabled, workspace_logs=False):
         rendered = subprocess.check_output(
             [
                 "helm", "template", "herdr-hub", "charts/herdr-hub", "-n", "herdr",
                 "-f", "examples/values.yaml", "--set",
                 "workloads.enabled=" + str(enabled).lower(),
+                "--set", "workspaces.logsEnabled=" + str(workspace_logs).lower(),
                 "--show-only", "templates/rbac.yaml",
             ],
             cwd=ROOT, text=True,
@@ -38,6 +39,11 @@ class WorkloadRBACTests(unittest.TestCase):
         for resources, _ in self.rules(False):
             self.assertNotIn("pods/exec", resources)
             self.assertNotIn("pods/log", resources)
+
+    def test_workspace_logs_grant_does_not_enable_exec(self):
+        rules = self.rules(False, workspace_logs=True)
+        self.assertIn((["pods/log"], ["get"]), rules)
+        self.assertFalse(any("pods/exec" in resources for resources, _ in rules))
 
 
 if __name__ == "__main__":

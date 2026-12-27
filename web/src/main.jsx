@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { StoragePanel, GroupsPanel, WorkspaceVolumes } from "./shared-storage.jsx";
@@ -10,6 +10,7 @@ import { APITokensPanel } from "./api-tokens.jsx";
 import { EgressEditor, WorkspaceEgress } from "./egress.jsx";
 import { Modal } from "./modal.jsx";
 import { Field, Form } from "./form.jsx";
+import { WorkspaceLogs } from "./workspace-logs.jsx";
 
 function App() {
  const [user,setUser]=useState(null), [items,setItems]=useState([]), [users,setUsers]=useState([]);
@@ -30,17 +31,17 @@ function App() {
  const [dark,setDark]=useState(()=>localStorage.getItem("herdr-theme") ? localStorage.getItem("herdr-theme")==="dark" : window.matchMedia("(prefers-color-scheme: dark)").matches);
  const admin=user?.role==="admin";
  useEffect(()=>{document.documentElement.dataset.theme=dark?"dark":"light";localStorage.setItem("herdr-theme",dark?"dark":"light");},[dark]);
- async function api(path,method="GET",body) {
-  const r=await fetch(`/api/${path}`,{method,credentials:"same-origin",headers:{"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
+  const api=useCallback(async function(path,method="GET",body,signal) {
+   const r=await fetch(`/api/${path}`,{method,signal,credentials:"same-origin",headers:{"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
   if(r.status===204)return;
    const data=await r.json().catch(()=>undefined);
    if(!r.ok){
     if(r.status===401 && path!=="login")clearSession();
-    throw Object.assign(new Error(data?.error||`Request failed (${r.status})`),{field:data?.field});
+     throw Object.assign(new Error(data?.error||`Request failed (${r.status})`),{field:data?.field,status:r.status});
    }
-   if(data===undefined)throw new Error("The server returned an invalid response.");
-   return data;
- }
+    if(data===undefined)throw new Error("The server returned an invalid response.");
+    return data;
+  },[]);
  async function refresh(){const [workspaces,storage,teams,configurationItems,egress]=await Promise.all([api("workspaces"),api("volumes"),api("groups"),api("configurations"),api("egress-defaults")]);setItems(workspaces);setVolumes(storage);setGroups(teams);setConfigurations(configurationItems);setEgressDefaults(egress);}
   async function connect(u){const c=await api("config");setConfig(c);setResourceDefaults(c.resource_defaults);setSecurityLimits(c.security_limits);setSettingsMessage("");setSize(c.storage_size);await refresh();if(u.role==="admin")setUsers(await api("users"));setOwner(u.username);setUser(u);}
  useEffect(()=>{api("me").then(connect).catch(()=>{});},[]);
@@ -48,9 +49,9 @@ function App() {
   async function action(fn, handleError){
    setBusy(true);setError("");
    try{await fn();if(user)await refresh();}
-   catch(e){if(!handleError?.(e))setError(e.message);if(user)await refresh().catch(()=>{});}
-   finally{setBusy(false);}
-  }
+    catch(e){if(!handleError?.(e))setError(e.message);if(user)await refresh().catch(()=>{});}
+    finally{setBusy(false);}
+   }
   async function login(){const u=await api("login","POST",{username,password});setPassword("");await connect(u);}
  function clearSession(){setUser(null);setItems([]);setUsers([]);setVolumes([]);setGroups([]);setConfigurations([]);setNewConfigurations([]);setEgressDefaults(null);setWebToken(null);setSSHKeys({});setKeyMessages({});setUserPasswords({});setUserMessages({});setNewPassword("");setSizes({});setNewResources(null);setView("workspaces");}
  function navigate(next){setView(next);setError("");setWebToken(null);}
@@ -59,7 +60,11 @@ function App() {
   async function createUser(){await api("users","POST",{username:newUsername,password:newPassword,role});setNewUsername("");setNewPassword("");setUsers(await api("users"));}
   async function manageUser(username,body){await api(`users/${username}`,"PATCH",body);setUsers(await api("users"));if(body.password)setUserPasswords(passwords=>({...passwords,[username]:""}));setUserMessages(messages=>({...messages,[username]:body.password?"Password updated. Other sessions have been signed out.":"Role updated."}));}
  function savedKeys(item){return (item.ssh_public_key||"").split("\n").map(key=>key.trim()).filter(Boolean);}
- function usageSummary(item){if(item.status==="undeployed")return "CPU / memory: not running";if(!item.usage)return "CPU / memory usage: unavailable";return `CPU: ${Math.round(item.usage.cpu_millicores*10)/10}m · Memory: ${(item.usage.memory_bytes/1048576).toFixed(1)} MiB`;}
+  function usageSummary(item){
+   if(item.status==="undeployed")return "CPU / memory: not running";
+   const usage=item.usage?`CPU: ${Math.round(item.usage.cpu_millicores*10)/10}m · Memory: ${(item.usage.memory_bytes/1048576).toFixed(1)} MiB`:"CPU / memory usage: unavailable";
+   return `${usage} · Restarts (current pod): ${item.restart_count ?? "unavailable"}`;
+  }
   async function saveKeys(item,keys,added=false){setKeyMessages(messages=>({...messages,[item.name]:""}));await api(`workspaces/${item.name}/ssh-key`,"PATCH",{ssh_public_key:keys});if(added)setSSHKeys(drafts=>({...drafts,[item.name]:""}));setKeyMessages(messages=>({...messages,[item.name]:"SSH keys saved. The workspace is restarting to apply them."}));}
  return <div className="app-shell">
   <header className="topbar"><a className="brand" href="/">Herdr <span className="brand-hub">Hub</span></a><span className="topbar-context">{user?`${user.username} · ${user.role}`:"Kubernetes workspaces"}</span></header>
@@ -122,7 +127,8 @@ function App() {
      {view==="workspaces"&&<section className="hub-card"><div className="panel-heading"><h2>Workspaces ({items.length})</h2><button className="secondary-button" disabled={busy} onClick={()=>action(async()=>{})}>Refresh</button></div>
       {items.length===0&&<p>{admin?"Create a workspace to get started.":"No workspaces assigned. Ask your administrator to create one."}</p>}
         {items.map(item=><ExpandableEntry key={item.name} name={item.name} badge={item.status} summary={`${usageSummary(item)} · Home disk: ${item.storage_size}${admin?` · Owner: ${item.owner||"unassigned"}`:""} · ${(item.volumes||[]).length} shared volume${(item.volumes||[]).length===1?"":"s"}${item.error?" · Error — expand for details":""}`}>
-         <p className="intro-copy">Current usage — {usageSummary(item)}{item.usage?` · Sampled ${new Date(item.usage.sampled_at).toLocaleTimeString()}`:""}. Refreshed every 10 seconds. CPU is sampled usage, not reserved capacity; 1000m equals one core. Memory is the container working set.</p>
+          <p className="intro-copy">Current usage — {usageSummary(item)}{item.usage?` · Sampled ${new Date(item.usage.sampled_at).toLocaleTimeString()}`:""}. Refreshed every 10 seconds. CPU is sampled usage; 1000m equals one core. Memory is the container working set. The restart count starts over when the pod is replaced.</p>
+          {config.workspace_logs_enabled && !["undeployed","undeploying","deleting"].includes(item.status) && <WorkspaceLogs key={item.owner} name={item.name} api={api}/>}
          <WorkspaceVolumes item={item} volumes={volumes} api={api} action={action} busy={busy||["undeployed","undeploying"].includes(item.status)}/>
           <WorkspaceConfigurations item={item} configurations={configurations} api={api} action={action} busy={busy||["deleting","undeploying"].includes(item.status)}/>
            <WorkspacePorts item={item} api={api} action={action} busy={busy}/>

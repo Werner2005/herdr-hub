@@ -46,6 +46,8 @@ spec:
           env:
             - name: HUB_DOCS_ENABLED
               value: {{ .Values.hub.docsEnabled | quote }}
+            - name: WORKSPACE_LOGS_ENABLED
+              value: {{ .Values.workspaces.logsEnabled | quote }}
             - name: WORKLOADS_ENABLED
               value: {{ .Values.workloads.enabled | quote }}
             - name: HUB_INSECURE_COOKIES

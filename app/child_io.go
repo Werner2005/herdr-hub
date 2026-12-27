@@ -17,12 +17,12 @@ import (
 	"github.com/coder/websocket"
 )
 
-type childSessionLimiter struct {
+type podIOLimiter struct {
 	once  sync.Once
 	slots chan struct{}
 }
 
-func (s *childSessionLimiter) acquire() bool {
+func (s *podIOLimiter) acquire() bool {
 	s.once.Do(func() { s.slots = make(chan struct{}, 4) })
 	select {
 	case s.slots <- struct{}{}:
@@ -55,39 +55,46 @@ func (a *application) childIO(w http.ResponseWriter, r *http.Request, c childRec
 		writeJSON(w, 200, result)
 		return
 	}
-	req, err := a.kube.childRequest(ctx, "GET", childResource(c.ID)+"/log")
+	q := url.Values{"container": {"workload"}, "limitBytes": {"1048576"}, "tailLines": {"10000"}}
+	logs, _, err := a.kube.podLogs(ctx, childResource(c.ID), q, 1<<20)
 	if err != nil {
 		writeError(w, 502, "workload logs unavailable")
 		return
 	}
-	q := url.Values{"container": {"workload"}, "limitBytes": {"1048576"}, "tailLines": {"10000"}}
-	req.URL.RawQuery = q.Encode()
-	client := a.kube.childHTTPClient()
-	resp, err := client.Do(req)
+	writeJSON(w, 200, object{"logs": logs})
+}
+
+func (k *kubernetes) podLogs(ctx context.Context, pod string, q url.Values, limit int64) (string, int, error) {
+	req, err := k.podRequest(ctx, "GET", pod+"/log")
 	if err != nil {
-		writeError(w, 502, "workload logs unavailable")
-		return
+		return "", 0, err
+	}
+	req.URL.RawQuery = q.Encode()
+	resp, err := k.podHTTPClient().Do(req)
+	if err != nil {
+		return "", 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		writeError(w, 502, "workload logs unavailable")
-		return
+		return "", resp.StatusCode, fmt.Errorf("Kubernetes pod logs: HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-	if err != nil || len(data) > 1<<20 {
-		writeError(w, 502, "workload logs exceeded output bounds")
-		return
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return "", resp.StatusCode, err
 	}
-	writeJSON(w, 200, object{"logs": string(data)})
+	if int64(len(data)) > limit {
+		return "", resp.StatusCode, fmt.Errorf("pod logs exceeded output bounds")
+	}
+	return string(data), resp.StatusCode, nil
 }
 
-func (k *kubernetes) childHTTPClient() *http.Client {
+func (k *kubernetes) podHTTPClient() *http.Client {
 	client := *k.client
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &client
 }
 
-func (k *kubernetes) childRequest(ctx context.Context, method, resource string) (*http.Request, error) {
+func (k *kubernetes) podRequest(ctx context.Context, method, resource string) (*http.Request, error) {
 	token, err := os.ReadFile(k.tokenFile)
 	if err != nil {
 		return nil, err
@@ -102,14 +109,14 @@ func (k *kubernetes) childRequest(ctx context.Context, method, resource string) 
 
 func (k *kubernetes) execChild(ctx context.Context, c childRecord, input workload.ExecRequest) (workload.ExecResult, error) {
 	result := workload.ExecResult{}
-	req, err := k.childRequest(ctx, "GET", childResource(c.ID)+"/exec")
+	req, err := k.podRequest(ctx, "GET", childResource(c.ID)+"/exec")
 	if err != nil {
 		return result, err
 	}
 	q := url.Values{"container": {"workload"}, "stdout": {"true"}, "stderr": {"true"}, "stdin": {"false"}, "tty": {"false"}, "command": input.Command}
 	req.URL.RawQuery = q.Encode()
 	conn, resp, err := websocket.Dial(ctx, req.URL.String(), &websocket.DialOptions{
-		HTTPClient: k.childHTTPClient(), HTTPHeader: req.Header, Subprotocols: []string{"v4.channel.k8s.io"},
+		HTTPClient: k.podHTTPClient(), HTTPHeader: req.Header, Subprotocols: []string{"v4.channel.k8s.io"},
 	})
 	if err != nil {
 		if resp != nil && resp.Body != nil {

@@ -69,7 +69,7 @@ func TestSaveConfigurationResource(t *testing.T) {
 			if scenario == "metadata-only" || scenario == "missing-data" || scenario == "missing-key" {
 				data = nil
 			}
-			err := k.saveConfiguration(context.Background(), c, data)
+			err := k.saveConfiguration(context.Background(), c, data, "")
 			wantError := scenario == "unmanaged" || scenario == "unrelated" || scenario == "deleting" || scenario == "missing-data" || scenario == "missing-key"
 			if (err != nil) != wantError {
 				t.Fatalf("unexpected result: %v", err)

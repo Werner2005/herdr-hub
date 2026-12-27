@@ -66,7 +66,7 @@ func usageQuantity(value string) (*big.Rat, error) {
 
 // Metrics are optional: missing metrics-server/RBAC/samples must not break the
 // workspace list. Join PodMetrics to owned pods, never infer ownership by name.
-func (k *kubernetes) workspaceUsage(ctx context.Context, names []string) map[string]*workspaceUsage {
+func (k *kubernetes) workspaceUsage(ctx context.Context, names []string) (map[string]*workspaceUsage, map[string]*int32) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	visible := map[string]bool{}
@@ -75,9 +75,10 @@ func (k *kubernetes) workspaceUsage(ctx context.Context, names []string) map[str
 	}
 	pods, err := k.get(ctx, "pods", "")
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	podOwners := map[string]string{}
+	current := map[string]object{}
 	for _, raw := range anyItems(pods) {
 		pod, _ := raw.(object)
 		meta, _ := pod["metadata"].(object)
@@ -90,16 +91,23 @@ func (k *kubernetes) workspaceUsage(ctx context.Context, names []string) map[str
 		name, _ := meta["name"].(string)
 		if name != "" {
 			podOwners[name] = owner
+			if newerWorkspacePod(pod, current[owner]) {
+				current[owner] = pod
+			}
 		}
 	}
+	restarts := map[string]*int32{}
+	for owner, pod := range current {
+		restarts[owner] = workspaceRestartCount(pod)
+	}
 	if len(podOwners) == 0 {
-		return nil
+		return nil, restarts
 	}
 	metrics, err := k.get(ctx, "podmetrics", "")
 	if err != nil {
-		return nil
+		return nil, restarts
 	}
-	return aggregateWorkspaceUsage(podOwners, anyItems(metrics), time.Now())
+	return aggregateWorkspaceUsage(podOwners, anyItems(metrics), time.Now()), restarts
 }
 
 func anyItems(list object) []any {

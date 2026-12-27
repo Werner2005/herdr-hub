@@ -24,6 +24,7 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set")
 	}
+	t.Setenv("WORKSPACE_LOGS_ENABLED", "true")
 	ctx := context.Background()
 	db, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -68,6 +69,18 @@ func TestWorkspaceLifecycle(t *testing.T) {
 			objects[r.URL.Path+"/"+name] = obj
 			writeJSON(w, 201, obj)
 		case "GET":
+			if r.URL.Path == "/api/v1/namespaces/test/pods/herdr-demo-new/log" {
+				q := r.URL.Query()
+				if q.Get("container") != "herdr" || q.Get("limitBytes") != "262144" || q.Get("tailLines") != "2000" || q.Has("follow") {
+					t.Errorf("unexpected pod log parameters: %v", q)
+				}
+				if q.Get("previous") == "true" {
+					_, _ = w.Write([]byte("previous instance"))
+				} else {
+					_, _ = w.Write([]byte("current instance"))
+				}
+				return
+			}
 			if strings.HasSuffix(r.URL.Path, "/pods") {
 				if list := objects[r.URL.Path]; list != nil {
 					writeJSON(w, 200, list)
@@ -234,6 +247,7 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if err != nil || transferred.Status != "undeployed" || transferred.SSHKey != "" || objects[secretPath]["data"].(map[string]any)["token"] == originalToken {
 		t.Fatal("ownership transfer did not stop runtime and revoke credentials", err)
 	}
+	expect(request("GET", "workspaces/demo/logs?previous=true", ""), 409)
 	originalToken = objects[secretPath]["data"].(map[string]any)["token"]
 	expect(request("POST", "workspaces/demo/deploy", ""), 201)
 	login := func(username, password string) *httptest.ResponseRecorder {
@@ -258,8 +272,28 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if cookie.Name != "__Host-herdr_session" || !cookie.Secure || !cookie.HttpOnly || cookie.Path != "/" || cookie.SameSite != http.SameSiteStrictMode {
 		t.Fatal("login did not issue a protected production cookie")
 	}
-	exerciseConfigurations(t, a, objects, userRequest, adminLoggedIn.Result().Cookies()[0], cookie, login("test-other", "test-password-123").Result().Cookies()[0], &failConfigurationRollout)
-	exerciseEgress(t, a, objects, userRequest, adminLoggedIn.Result().Cookies()[0], cookie, login("test-other", "test-password-123").Result().Cookies()[0])
+	otherLoggedIn := login("test-other", "test-password-123")
+	expect(otherLoggedIn, 200)
+	otherSession := otherLoggedIn.Result().Cookies()[0]
+	logPod := func(name, workspace, created string) object {
+		return object{"metadata": object{"name": name, "creationTimestamp": created, "labels": object{"app.kubernetes.io/managed-by": "herdr-hub", "herdr-hub/workspace": workspace}}, "status": object{"phase": "Running"}}
+	}
+	objects[podsPath] = object{"items": []object{
+		logPod("herdr-demo-old", "demo", "2026-01-01T10:00:00Z"),
+		logPod("herdr-demo-new", "demo", "2026-01-01T10:01:00Z"),
+		logPod("herdr-demo-other", "other", "2026-01-01T10:02:00Z"),
+	}}
+	expect(userRequest(otherSession, "GET", "workspaces/demo/logs/?previous=true", ""), 404)
+	for query, want := range map[string]string{"": "current instance", "?previous=true": "previous instance"} {
+		logs := userRequest(cookie, "GET", "workspaces/demo/logs"+query, "")
+		expect(logs, 200)
+		if !strings.Contains(logs.Body.String(), want) || logs.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("wrong log snapshot: %s", logs.Body.String())
+		}
+	}
+	delete(objects, podsPath)
+	exerciseConfigurations(t, a, objects, userRequest, adminLoggedIn.Result().Cookies()[0], cookie, otherSession, &failConfigurationRollout)
+	exerciseEgress(t, a, objects, userRequest, adminLoggedIn.Result().Cookies()[0], cookie, otherSession)
 	expect(userRequest(cookie, "POST", "workspaces/demo/token", ""), 403)
 	expect(userRequest(cookie, "PATCH", "workspaces/demo/resources", `{"cpu_request":"500m","cpu_limit":"","memory_request":"1Gi","memory_limit":"4Gi"}`), 403)
 	expect(userRequest(cookie, "PATCH", "workspaces/demo/resources", `{"cpu_request":"500m","cpu_limit":"5","memory_request":"1Gi","memory_limit":"4Gi"}`), 403)

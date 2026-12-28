@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -17,15 +19,16 @@ import (
 )
 
 type workspacePort struct {
-	Name         string `json:"name"`
-	ID           string `json:"-"`
-	Protocol     string `json:"protocol"`
-	InternalPort int    `json:"internal_port"`
-	ExternalPort int    `json:"external_port"`
-	Address      string `json:"address"`
-	Status       string `json:"status"`
-	Error        string `json:"error,omitempty"`
-	Deleting     bool   `json:"deleting"`
+	Name            string `json:"name"`
+	ID              string `json:"-"`
+	Protocol        string `json:"protocol"`
+	InternalPort    int    `json:"internal_port"`
+	ExternalPort    int    `json:"external_port"`
+	WorkspaceAccess bool   `json:"workspace_access"`
+	Address         string `json:"address"`
+	Status          string `json:"status"`
+	Error           string `json:"error,omitempty"`
+	Deleting        bool   `json:"deleting"`
 }
 
 func (p workspacePort) resource() string { return "herdr-export-" + p.ID }
@@ -57,7 +60,7 @@ func validateWorkspacePort(p workspacePort) error {
 }
 
 func (a *application) workspacePorts(ctx context.Context, name string) ([]workspacePort, error) {
-	rows, err := a.db.Query(ctx, `SELECT name,id,protocol,internal_port,external_port,status,error,deleting FROM workspace_ports WHERE workspace=$1 ORDER BY name`, name)
+	rows, err := a.db.Query(ctx, `SELECT name,id,protocol,internal_port,external_port,workspace_access,status,error,deleting FROM workspace_ports WHERE workspace=$1 ORDER BY name`, name)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +68,7 @@ func (a *application) workspacePorts(ctx context.Context, name string) ([]worksp
 	result := []workspacePort{}
 	for rows.Next() {
 		var p workspacePort
-		if err = rows.Scan(&p.Name, &p.ID, &p.Protocol, &p.InternalPort, &p.ExternalPort, &p.Status, &p.Error, &p.Deleting); err != nil {
+		if err = rows.Scan(&p.Name, &p.ID, &p.Protocol, &p.InternalPort, &p.ExternalPort, &p.WorkspaceAccess, &p.Status, &p.Error, &p.Deleting); err != nil {
 			return nil, err
 		}
 		p.Address = a.kube.exportAddress(name, p)
@@ -177,9 +180,10 @@ func (a *application) portsAPI(w http.ResponseWriter, r *http.Request, parts []s
 	}
 	if len(parts) == 3 && r.Method == "POST" {
 		var input struct {
-			Name         string `json:"name"`
-			Protocol     string `json:"protocol"`
-			InternalPort int    `json:"internal_port"`
+			Name            string `json:"name"`
+			Protocol        string `json:"protocol"`
+			InternalPort    int    `json:"internal_port"`
+			WorkspaceAccess bool   `json:"workspace_access"`
 		}
 		decoder := json.NewDecoder(r.Body)
 		decoder.DisallowUnknownFields()
@@ -187,7 +191,7 @@ func (a *application) portsAPI(w http.ResponseWriter, r *http.Request, parts []s
 			writeError(w, 400, "invalid port JSON")
 			return
 		}
-		p := workspacePort{Name: input.Name, Protocol: strings.ToUpper(input.Protocol), InternalPort: input.InternalPort}
+		p := workspacePort{Name: input.Name, Protocol: strings.ToUpper(input.Protocol), InternalPort: input.InternalPort, WorkspaceAccess: input.WorkspaceAccess}
 		if err = validateWorkspacePort(p); err != nil {
 			writeValidationError(w, 400, err)
 			return
@@ -213,9 +217,29 @@ func (a *application) portsAPI(w http.ResponseWriter, r *http.Request, parts []s
 			writeError(w, 409, err.Error())
 			return
 		}
-		_, err = a.db.Exec(r.Context(), `INSERT INTO workspace_ports(workspace,name,id,protocol,internal_port,external_port) VALUES($1,$2,$3,$4,$5,$6)`, item.Name, p.Name, p.ID, p.Protocol, p.InternalPort, p.ExternalPort)
+		_, err = a.db.Exec(r.Context(), `INSERT INTO workspace_ports(workspace,name,id,protocol,internal_port,external_port,workspace_access) VALUES($1,$2,$3,$4,$5,$6,$7)`, item.Name, p.Name, p.ID, p.Protocol, p.InternalPort, p.ExternalPort, p.WorkspaceAccess)
 		if err != nil {
 			writeError(w, 500, "could not save export")
+			return
+		}
+	} else if len(parts) == 4 && validName(parts[3]) && r.Method == "PATCH" {
+		var input struct {
+			WorkspaceAccess *bool `json:"workspace_access"`
+		}
+		if !decodeShared(w, r, &input) {
+			return
+		}
+		if input.WorkspaceAccess == nil {
+			writeFieldError(w, 400, "workspace_access", "Choose whether to allow workspace access.")
+			return
+		}
+		result, err := a.db.Exec(r.Context(), `UPDATE workspace_ports SET workspace_access=$3,status='pending',error='' WHERE workspace=$1 AND name=$2 AND NOT deleting`, item.Name, parts[3], *input.WorkspaceAccess)
+		if err != nil {
+			writeError(w, 500, "could not save export settings")
+			return
+		}
+		if result.RowsAffected() == 0 {
+			writeError(w, 404, "active export not found")
 			return
 		}
 	} else if len(parts) == 4 && validName(parts[3]) && r.Method == "DELETE" {
@@ -246,10 +270,14 @@ func (a *application) portsAPI(w http.ResponseWriter, r *http.Request, parts []s
 		writeError(w, 500, "could not load exports")
 		return
 	}
-	writeJSON(w, 201, ports)
+	if r.Method == "POST" {
+		writeJSON(w, 201, ports)
+		return
+	}
+	writeJSON(w, 200, ports)
 }
 
-func (k *kubernetes) exportResources(workspace string, p workspacePort) []object {
+func (k *kubernetes) exportResources(workspace string, p workspacePort, gatewayCIDRs []string) []object {
 	labels := object{"app.kubernetes.io/managed-by": "herdr-hub", "herdr-hub/workspace": workspace, "herdr-hub/export": p.ID}
 	makeObj := func(api, kind string, spec object) object {
 		return object{"apiVersion": api, "kind": kind, "metadata": object{"name": p.resource(), "namespace": k.namespace, "labels": labels}, "spec": spec}
@@ -283,11 +311,100 @@ func (k *kubernetes) exportResources(workspace string, p workspacePort) []object
 		}
 	}
 	_ = json.Unmarshal([]byte(env("WORKSPACE_GATEWAY_NAMESPACE_SELECTOR", "{}")), &namespaces)
-	policy := makeObj("networking.k8s.io/v1", "NetworkPolicy", object{"podSelector": object{"matchLabels": object{"herdr-hub/workspace": workspace}}, "policyTypes": []string{"Ingress"}, "ingress": []object{{"from": []object{{"namespaceSelector": object{"matchLabels": namespaces}, "podSelector": object{"matchLabels": pods}}}, "ports": []object{{"protocol": protocol, "port": p.InternalPort}}}}})
+	namespaceSelector := object{}
+	if len(namespaces) > 0 {
+		namespaceSelector["matchLabels"] = namespaces
+	}
+	gatewayPeer := object{"namespaceSelector": namespaceSelector, "podSelector": object{"matchLabels": pods}}
+	policySpec := object{
+		"podSelector": object{"matchLabels": object{"herdr-hub/workspace": workspace}},
+		"policyTypes": []string{"Ingress"},
+		"ingress":     []object{{"from": []object{gatewayPeer}, "ports": []object{{"protocol": protocol, "port": p.InternalPort}}}},
+	}
+	if p.WorkspaceAccess {
+		ports := []object{{"protocol": protocol, "port": p.ExternalPort}}
+		egress := []object{{"to": []object{gatewayPeer}, "ports": ports}}
+		if len(gatewayCIDRs) > 0 {
+			peers := make([]object, 0, len(gatewayCIDRs))
+			for _, cidr := range gatewayCIDRs {
+				peers = append(peers, object{"ipBlock": object{"cidr": cidr}})
+			}
+			egress = append(egress, object{"to": peers, "ports": ports})
+		}
+		policySpec["policyTypes"] = []string{"Ingress", "Egress"}
+		policySpec["egress"] = egress
+	}
+	policy := makeObj("networking.k8s.io/v1", "NetworkPolicy", policySpec)
 	if env("WORKSPACE_NETWORK_POLICY_ENABLED", "true") == "false" {
 		return []object{service, makeObj(api, kind, spec)}
 	}
 	return []object{service, policy, makeObj(api, kind, spec)}
+}
+
+// Use only numeric addresses reported or explicitly configured on this Gateway.
+func gatewayExportCIDRs(gateway object) []string {
+	for _, field := range []string{"status", "spec"} {
+		section, _ := gateway[field].(object)
+		addresses, _ := section["addresses"].([]any)
+		var cidrs []string
+		seen := map[netip.Addr]bool{}
+		for _, raw := range addresses {
+			address, _ := raw.(object)
+			if address["type"] != nil && address["type"] != "IPAddress" {
+				continue
+			}
+			value, _ := address["value"].(string)
+			ip, err := netip.ParseAddr(value)
+			if err != nil || ip.Zone() != "" {
+				continue
+			}
+			ip = ip.Unmap()
+			if !seen[ip] {
+				seen[ip] = true
+				cidrs = append(cidrs, netip.PrefixFrom(ip, ip.BitLen()).String())
+			}
+		}
+		if len(cidrs) > 0 {
+			return cidrs
+		}
+	}
+	return nil
+}
+
+func (k *kubernetes) ensureExportPolicy(ctx context.Context, desired object) error {
+	metadata := desired["metadata"].(object)
+	name := metadata["name"].(string)
+	spec, err := json.Marshal(desired["spec"])
+	if err != nil {
+		return err
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		current, status, err := k.call(ctx, "GET", "networkpolicies", name, nil)
+		if status == 404 {
+			_, status, err = k.call(ctx, "POST", "networkpolicies", "", desired)
+		} else if err == nil {
+			meta, _ := current["metadata"].(object)
+			labels, _ := meta["labels"].(object)
+			for key, value := range metadata["labels"].(object) {
+				if labels[key] != value {
+					return fmt.Errorf("policy %s is not owned by this workspace export", name)
+				}
+			}
+			if meta["deletionTimestamp"] != nil {
+				return fmt.Errorf("policy %s is still deleting", name)
+			}
+			currentSpec, err := json.Marshal(current["spec"])
+			if err != nil || bytes.Equal(currentSpec, spec) {
+				return err
+			}
+			current["spec"] = desired["spec"]
+			_, status, err = k.call(ctx, "PUT", "networkpolicies", name, current)
+		}
+		if status != 409 {
+			return err
+		}
+	}
+	return fmt.Errorf("export policy %s changed concurrently; retry", name)
 }
 
 func (k *kubernetes) cleanupExport(ctx context.Context, p workspacePort) error {
@@ -330,6 +447,9 @@ func (k *kubernetes) exportListener(ctx context.Context, workspace string, p wor
 // Move legacy generated-host HTTP routes to their dedicated HTTPS listener.
 // Preserve backend rules, API-defaulted fields, metadata, and resourceVersion.
 func (k *kubernetes) ensureExportResource(ctx context.Context, desired object) error {
+	if desired["kind"] == "NetworkPolicy" {
+		return k.ensureExportPolicy(ctx, desired)
+	}
 	if err := k.ensure(ctx, desired); err != nil {
 		return err
 	}
@@ -454,6 +574,7 @@ func (a *application) syncWorkspacePorts(ctx context.Context, name string, stop 
 		}
 	}
 	var failures []error
+	policiesEnabled := env("WORKSPACE_NETWORK_POLICY_ENABLED", "true") != "false"
 	for _, p := range ports {
 		state, message := "inactive", ""
 		e := func() error {
@@ -475,7 +596,19 @@ func (a *application) syncWorkspacePorts(ctx context.Context, name string, stop 
 			if err := a.kube.exportListener(ctx, name, p, false); err != nil {
 				return err
 			}
-			for _, obj := range a.kube.exportResources(name, p) {
+			var cidrs []string
+			if !policiesEnabled {
+				if err := a.kube.remove(ctx, "networkpolicies", p.resource()); err != nil {
+					return err
+				}
+			} else if p.WorkspaceAccess {
+				gateway, err := a.kube.get(ctx, "gateways", a.kube.gateway)
+				if err != nil {
+					return err
+				}
+				cidrs = gatewayExportCIDRs(gateway)
+			}
+			for _, obj := range a.kube.exportResources(name, p, cidrs) {
 				if err := a.kube.ensureExportResource(ctx, obj); err != nil {
 					return err
 				}

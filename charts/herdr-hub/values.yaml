@@ -43,7 +43,7 @@ hub:
 
 workspaces:
   logsEnabled: false
-  image: ghcr.io/werner2005/herdr-hub/workspace:v0.3.10
+  image: ghcr.io/werner2005/herdr-hub/workspace:v0.3.11
   imagePullPolicy: IfNotPresent
   domain: ""
   gatewayName: ""
@@ -75,7 +75,7 @@ subdomain: ""
 
 image:
   repository: ghcr.io/werner2005/herdr-hub/hub
-  tag: v0.3.10
+  tag: v0.3.11
   pullPolicy: IfNotPresent
 
 # Existing registry credentials in the release namespace.

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,8 +32,8 @@ func TestExportResources(t *testing.T) {
 	t.Setenv("WORKSPACE_GATEWAY_NAMESPACE_SELECTOR", `{"network":"public"}`)
 	k := &kubernetes{namespace: "workspaces", gatewayNamespace: "networking", gateway: "public", webListener: "https", domain: "apps.example.com"}
 	for _, protocol := range []string{"TCP", "UDP", "HTTP"} {
-		p := workspacePort{Name: "app", ID: "abc", Protocol: protocol, InternalPort: 3000, ExternalPort: 2300}
-		resources := k.exportResources("demo", p)
+		p := workspacePort{Name: "app", ID: "abc", Protocol: protocol, InternalPort: 3000, ExternalPort: 2300, WorkspaceAccess: true}
+		resources := k.exportResources("demo", p, []string{"192.0.2.10/32"})
 		data, _ := json.Marshal(resources)
 		var decoded []object
 		_ = json.Unmarshal(data, &decoded)
@@ -51,6 +52,16 @@ func TestExportResources(t *testing.T) {
 		selector := peer["podSelector"].(map[string]any)["matchLabels"].(map[string]any)
 		if len(selector) != 1 || selector["custom"] != "envoy" {
 			t.Fatal("custom selector not preserved", selector)
+		}
+		egress := policy["egress"].([]any)
+		podRule, ipRule := egress[0].(object), egress[1].(object)
+		if !reflect.DeepEqual(podRule["to"], []any{peer}) || !reflect.DeepEqual(ipRule["to"], []any{object{"ipBlock": object{"cidr": "192.0.2.10/32"}}}) {
+			t.Fatal("egress must target only the Gateway", egress)
+		}
+		for _, rule := range []object{podRule, ipRule} {
+			if !reflect.DeepEqual(rule["ports"], []any{object{"protocol": want, "port": float64(2300)}}) {
+				t.Fatal("egress must use the allocated listener port and protocol", rule)
+			}
 		}
 		kind, plural := p.route()
 		if decoded[2]["kind"] != kind || !strings.Contains(k.endpoint(plural, p.resource()), "/namespaces/workspaces/"+plural+"/") {
@@ -79,6 +90,24 @@ func TestExportAddresses(t *testing.T) {
 	}
 	if got := k.exportAddress("test", workspacePort{Protocol: "HTTP"}); got != "" {
 		t.Fatal("unmigrated export must not advertise an incorrect URL", got)
+	}
+}
+
+func TestGatewayExportCIDRs(t *testing.T) {
+	var gateway object
+	err := json.Unmarshal([]byte(`{
+		"status":{"addresses":[{"type":"Hostname","value":"gateway.example.com"},{"value":"192.0.2.10"},{"type":"IPAddress","value":"192.0.2.10"},{"value":"2001:db8::1"}]},
+		"spec":{"addresses":[{"value":"192.0.2.20"}]}
+	}`), &gateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := gatewayExportCIDRs(gateway); !reflect.DeepEqual(got, []string{"192.0.2.10/32", "2001:db8::1/128"}) {
+		t.Fatal("expected unique assigned IP addresses", got)
+	}
+	delete(gateway, "status")
+	if got := gatewayExportCIDRs(gateway); !reflect.DeepEqual(got, []string{"192.0.2.20/32"}) {
+		t.Fatal("expected configured address as a fallback", got)
 	}
 }
 
@@ -152,7 +181,7 @@ func TestHTTPSExportListener(t *testing.T) {
 func TestExportWithNetworkPolicyDisabled(t *testing.T) {
 	t.Setenv("WORKSPACE_NETWORK_POLICY_ENABLED", "false")
 	k := &kubernetes{namespace: "test", gateway: "public", webListener: "https"}
-	resources := k.exportResources("demo", workspacePort{ID: "abc", Protocol: "HTTP", InternalPort: 3000})
+	resources := k.exportResources("demo", workspacePort{ID: "abc", Protocol: "HTTP", InternalPort: 3000}, nil)
 	if len(resources) != 2 || resources[0]["kind"] != "Service" || resources[1]["kind"] != "HTTPRoute" {
 		t.Fatal("disabled NetworkPolicy must not isolate the workspace", resources)
 	}
@@ -164,7 +193,7 @@ func TestExportRouteMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	k := &kubernetes{namespace: "workspaces", gatewayNamespace: "networking", gateway: "public", webListener: "https", domain: "apps.example.com", tokenFile: token}
-	resources := k.exportResources("test", workspacePort{ID: "abc", Protocol: "HTTP", InternalPort: 3000, ExternalPort: 2300})
+	resources := k.exportResources("test", workspacePort{ID: "abc", Protocol: "HTTP", InternalPort: 3000, ExternalPort: 2300}, nil)
 	desired := resources[len(resources)-1]
 	data, _ := json.Marshal(desired)
 	var route object
@@ -249,6 +278,7 @@ func exerciseWorkspacePorts(t *testing.T, a *application, objects map[string]obj
 	}
 	check(userRequest(otherCookie, "GET", "workspaces/demo/ports", ""), 404)
 	check(userRequest(otherCookie, "POST", "workspaces/demo/ports", `{"name":"x","protocol":"HTTP","internal_port":3000}`), 404)
+	check(userRequest(otherCookie, "PATCH", "workspaces/demo/ports/http", `{"workspace_access":true}`), 404)
 	check(userRequest(otherCookie, "DELETE", "workspaces/demo/ports/web", ""), 404)
 	check(userRequest(cookie, "POST", "workspaces/demo/ports", `{"name":"bad","protocol":"TPC","internal_port":3000}`), 400)
 	for _, p := range []string{"HTTP", "TCP", "UDP"} {
@@ -291,6 +321,20 @@ func exerciseWorkspacePorts(t *testing.T, a *application, objects map[string]obj
 	if migrated["metadata"].(map[string]any)["resourceVersion"] != "legacy-route" || migrated["spec"].(map[string]any)["hostnames"].([]any)[0] != "demo.apps.test" {
 		t.Fatal("migration did not preserve metadata and replace hostname", migrated)
 	}
+	policyPath := strings.TrimPrefix(a.kube.endpoint("networkpolicies", httpPort.resource()), a.kube.base)
+	policySpec := func() object { return objects[policyPath]["spec"].(object) }
+	if policySpec()["egress"] != nil {
+		t.Fatal("legacy export gained egress without opting in")
+	}
+	check(userRequest(cookie, "PATCH", "workspaces/demo/ports/http", `{"workspace_access":true}`), 200)
+	if policySpec()["egress"] == nil {
+		t.Fatal("enabling access did not update the existing export policy")
+	}
+	check(userRequest(cookie, "PATCH", "workspaces/demo/ports/http", `{"workspace_access":false}`), 200)
+	if policySpec()["egress"] != nil || policySpec()["ingress"] == nil {
+		t.Fatal("disabling workspace access must remove only export egress")
+	}
+	check(userRequest(cookie, "PATCH", "workspaces/demo/ports/http", `{"workspace_access":true}`), 200)
 	check(userRequest(cookie, "POST", "workspaces/demo/undeploy", ""), 200)
 	// Undeployed export reservations must also block the SSH allocator.
 	start, end := a.kube.sshPortStart, a.kube.sshPortEnd
@@ -316,6 +360,9 @@ func exerciseWorkspacePorts(t *testing.T, a *application, objects map[string]obj
 		t.Fatal("export reconciliation recreated a missing runtime or its network resources", err)
 	}
 	check(userRequest(cookie, "POST", "workspaces/demo/deploy", ""), 201)
+	if policySpec()["egress"] == nil {
+		t.Fatal("redeploy did not restore enabled workspace access")
+	}
 	for _, p := range ports {
 		_, kind := p.route()
 		path := strings.TrimPrefix(a.kube.endpoint(kind, p.resource()), a.kube.base)
